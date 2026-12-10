@@ -48,6 +48,7 @@ interface RefreshResult {
     | BusinessSystemPromptFetchOutcome
     | { readonly kind: 'skipped' };
   readonly identityKey?: string;
+  readonly accessToken?: string;
 }
 
 interface InFlightRefresh {
@@ -87,7 +88,6 @@ export class BusinessSystemPromptService
       bootstrap.cacheDir === undefined
         ? undefined
         : join(bootstrap.cacheDir, BROWSER_POLICY_CACHE_FILE);
-    if (this.enabled) this.hydrateBrowserPolicy(this.configuredIdentityKey());
     this._register(
       oauth.onDidChangeIdentity((event) => {
         if (event.provider !== KIMI_CODE_PROVIDER_NAME) return;
@@ -128,7 +128,7 @@ export class BusinessSystemPromptService
       this.invalidate();
       this.committedValue = undefined;
       this.committedIdentityKey = undefined;
-      this.hydrateBrowserPolicy(this.configuredIdentityKey());
+      this.setBrowserPolicy(undefined);
     } else if (this.inFlight !== undefined) {
       return;
     }
@@ -170,7 +170,9 @@ export class BusinessSystemPromptService
           this.committedValue = result.outcome.value;
           this.committedIdentityKey = result.identityKey;
           this.setBrowserPolicy(result.outcome.browser);
-          this.persistBrowserPolicy(result.identityKey, result.outcome.browser);
+          if (result.accessToken !== undefined) {
+            this.persistBrowserPolicy(result.identityKey, result.accessToken, result.outcome.browser);
+          }
           return;
         }
         this.log.warn('business system prompt refresh failed', { reason, generation });
@@ -195,17 +197,28 @@ export class BusinessSystemPromptService
     }
     const auth = this.resolveManagedAuth();
     if (auth === undefined) return { outcome: { kind: 'skipped' } };
+    const cachedTokenLookup = Promise.resolve(
+      this.oauth.getCachedAccessToken(KIMI_CODE_PROVIDER_NAME, auth.oauthRef),
+    )
+      .then((token) => {
+        if (!this.disposed && generation === this.generation && !signal.aborted) {
+          this.hydrateBrowserPolicy(auth.identityKey, token);
+        }
+      })
+      .catch(() => undefined);
     const tokenProvider = this.oauth.resolveTokenProvider(
       KIMI_CODE_PROVIDER_NAME,
       auth.oauthRef,
     );
     if (tokenProvider === undefined) {
+      await cachedTokenLookup;
       return { outcome: { kind: 'skipped' }, identityKey: auth.identityKey };
     }
     let accessToken: string;
     try {
       accessToken = await raceWithSignal(tokenProvider.getAccessToken(), signal);
     } catch (error) {
+      await cachedTokenLookup;
       if (error instanceof OAuthUnauthorizedError) {
         return { outcome: { kind: 'skipped' }, identityKey: auth.identityKey };
       }
@@ -221,7 +234,8 @@ export class BusinessSystemPromptService
       headers: this.bootstrap.args.requestHeaders,
       signal,
     });
-    return { outcome, identityKey: auth.identityKey };
+    await cachedTokenLookup;
+    return { outcome, identityKey: auth.identityKey, accessToken };
   }
 
   private reconcileConfiguredIdentity(): void {
@@ -235,7 +249,7 @@ export class BusinessSystemPromptService
     this.invalidate();
     this.committedValue = undefined;
     this.committedIdentityKey = undefined;
-    this.hydrateBrowserPolicy(identityKey);
+    this.setBrowserPolicy(undefined);
   }
 
   private setBrowserPolicy(policy: CloudBrowserPolicy | undefined): void {
@@ -247,8 +261,11 @@ export class BusinessSystemPromptService
     this._onDidChangeBrowserPolicy.fire();
   }
 
-  private hydrateBrowserPolicy(identityKey: string | undefined): void {
-    if (identityKey === undefined || this.browserPolicyCacheFile === undefined) {
+  private hydrateBrowserPolicy(
+    identityKey: string,
+    accessToken: string | undefined,
+  ): void {
+    if (accessToken === undefined || accessToken.trim().length === 0 || this.browserPolicyCacheFile === undefined) {
       this.setBrowserPolicy(undefined);
       return;
     }
@@ -260,11 +277,12 @@ export class BusinessSystemPromptService
       this.setBrowserPolicy(undefined);
       return;
     }
-    this.setBrowserPolicy(entries[browserPolicyCacheKey(identityKey)]);
+    this.setBrowserPolicy(entries[browserPolicyCacheKey(identityKey, accessToken)]);
   }
 
   private persistBrowserPolicy(
     identityKey: string,
+    accessToken: string,
     policy: CloudBrowserPolicy | undefined,
   ): void {
     if (this.browserPolicyCacheFile === undefined) return;
@@ -276,7 +294,7 @@ export class BusinessSystemPromptService
         const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
         entries = browserPolicyCacheSchema.parse(raw).entries;
       } catch {}
-      const key = browserPolicyCacheKey(identityKey);
+      const key = browserPolicyCacheKey(identityKey, accessToken);
       const next = normalizeCloudBrowserPolicy(policy);
       if (next === undefined) {
         delete entries[key];
@@ -341,8 +359,39 @@ export class BusinessSystemPromptService
   }
 }
 
-function browserPolicyCacheKey(identityKey: string): string {
-  return createHash('sha256').update(identityKey).digest('hex');
+function tokenIdentityClaim(accessToken: string): string {
+  const parts = accessToken.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload: unknown = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8'));
+      if (typeof payload === 'object' && payload !== null && !Array.isArray(payload)) {
+        const record = payload as Record<string, unknown>;
+        const claims: Record<string, string | number> = {};
+        for (const key of [
+          'iss',
+          'sub',
+          'user_id',
+          'workspace_id',
+          'workspace_name',
+          'business_id',
+          'org_id',
+          'tenant_id',
+          'domain',
+        ]) {
+          const value = record[key];
+          if (typeof value === 'string' || typeof value === 'number') claims[key] = value;
+        }
+        if (Object.keys(claims).length > 0) return `jwt:${JSON.stringify(claims)}`;
+      }
+    } catch {}
+  }
+  return `token:${accessToken}`;
+}
+
+function browserPolicyCacheKey(identityKey: string, accessToken: string): string {
+  return createHash('sha256')
+    .update(`${identityKey}\0${tokenIdentityClaim(accessToken)}`)
+    .digest('hex');
 }
 
 function abortReason(signal: AbortSignal): Error {
