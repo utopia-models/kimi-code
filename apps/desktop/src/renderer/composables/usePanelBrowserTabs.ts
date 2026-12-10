@@ -7,6 +7,7 @@ import { registerBrowserOverlayDialog } from '../lib/browserOverlayDialog';
 import { clonedBrowserTabPayload } from '../lib/browserTabClone';
 import type { BrowserTabAction } from '../lib/browserTabMenu';
 import { getNativeBrowserBridge } from '../lib/nativeBrowser';
+import { browserManualAllowed } from '../lib/browserPolicy';
 
 export interface BrowserPanelHandle {
   navigateTo: (url: string) => Promise<unknown>;
@@ -59,6 +60,7 @@ export function usePanelBrowserTabs(options: {
   onUnmounted(() => renameDialog.dispose());
 
   async function openBrowserUrl(url: string): Promise<void> {
+    if (!browserManualAllowed.value) return;
     const tab = panel.openTab('browser', {
       browserId: createBrowserId(),
     } satisfies BrowserTabPayload);
@@ -67,6 +69,7 @@ export function usePanelBrowserTabs(options: {
   }
 
   async function openBrowserTab(): Promise<void> {
+    if (!browserManualAllowed.value) return;
     const tab = panel.openTab('browser', {
       browserId: createBrowserId(),
     } satisfies BrowserTabPayload);
