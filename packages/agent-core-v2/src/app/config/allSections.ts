@@ -27,3 +27,4 @@ import '#/agent/media/configSection';
 import '#/features/autoReview/configSection';
 import '#/features/promptPrediction/configSection';
 import '#/app/modelSystemPrompt/configSection';
+import '#/app/browserPolicy/configSection';
