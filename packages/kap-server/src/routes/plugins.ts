@@ -301,6 +301,18 @@ function toUiManifestWire(ui: PluginUiManifest | undefined): PluginUiManifestWir
       url: m.url,
       ...(m.page !== undefined ? { page: m.page } : {}),
     })),
+    ...(ui.modes !== undefined
+      ? {
+          modes: ui.modes.map((m) => ({
+            id: m.id,
+            title: m.title,
+            ...(m.description !== undefined ? { description: m.description } : {}),
+            ...(m.icon !== undefined ? { icon: m.icon } : {}),
+            ...(m.slashCommand !== undefined ? { slash_command: m.slashCommand } : {}),
+            ...(m.tools !== undefined ? { tools: [...m.tools] } : {}),
+          })),
+        }
+      : {}),
     permissions: ui.permissions === undefined ? undefined : toUiPermissionsWire(ui.permissions),
     settings: ui.settings?.map(toUiSettingWire),
     trust_level: ui.trustLevel,

@@ -114,6 +114,15 @@ export const pluginContributedMarketplaceWireSchema = z.object({
   page: z.string().optional(),
 });
 
+export const pluginContributedModeWireSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  description: z.string().optional(),
+  icon: z.string().optional(),
+  slash_command: z.string().optional(),
+  tools: z.array(z.string()).optional(),
+});
+
 export const pluginUiManifestWireSchema = z.object({
   api_version: z.number().int().optional(),
   main: z.string().optional(),
@@ -125,6 +134,7 @@ export const pluginUiManifestWireSchema = z.object({
   panels: z.array(pluginContributedPanelWireSchema).optional(),
   session_cards: z.array(pluginContributedSessionCardWireSchema).optional(),
   marketplaces: z.array(pluginContributedMarketplaceWireSchema).optional(),
+  modes: z.array(pluginContributedModeWireSchema).optional(),
   permissions: pluginUiPermissionsWireSchema.optional(),
   settings: z.array(pluginUiSettingWireSchema).optional(),
   trust_level: pluginTrustLevelWireSchema.optional(),

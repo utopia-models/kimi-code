@@ -238,11 +238,17 @@ export class SessionMetadata extends Service implements ISessionMetadata {
     }, { shouldWrite: () => this.pendingPromptMetadata !== undefined });
   }
 
-  async addVisibleClients(clientKinds: readonly VisibilityClientKind[]): Promise<readonly VisibilityClientKind[] | undefined> {
+  async addVisibleClients(
+    clientKinds: readonly VisibilityClientKind[],
+    options?: { readonly widenHidden?: boolean },
+  ): Promise<readonly VisibilityClientKind[] | undefined> {
     if (clientKinds.length === 0) return undefined;
     return this.enqueueUpdate(async () => {
-      await this.projects.addVisibleClients(this.ctx.workspaceId, clientKinds);
       const current = this.data.visibility;
+      if (current !== undefined && current.length === 0 && options?.widenHidden !== true) {
+        return undefined;
+      }
+      await this.projects.addVisibleClients(this.ctx.workspaceId, clientKinds);
       if (current === undefined) return undefined;
       const merged = [...new Set([...current, ...clientKinds])];
       if (merged.length === current.length) return undefined;
@@ -402,7 +408,8 @@ export class SessionMetadata extends Service implements ISessionMetadata {
     }
     const now = Date.now();
     const clientKind = this.ctx.clientKind ?? this.bootstrap.clientKind;
-    const visibility = initialVisibility(clientKind);
+    const visibility =
+      this.ctx.visibility !== undefined ? [...this.ctx.visibility] : initialVisibility(clientKind);
     this.data = {
       id: this.ctx.sessionId,
       version: SESSION_META_VERSION,

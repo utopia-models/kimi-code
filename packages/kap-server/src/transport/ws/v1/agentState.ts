@@ -3,6 +3,7 @@ import {
   IAgentGoalService,
   IAgentPermissionModeService,
   IAgentPluginDevService,
+  IAgentPluginModeService,
   IAgentLoopService,
   IAgentStateService,
   IAgentSwarmService,
@@ -53,6 +54,11 @@ export function readAgentState(handle: IAgentScopeHandle | undefined, running: b
   if (missingModel !== undefined) model = '';
   const uiPluginsEnabled = optionalService(handle, IFlagService)?.enabled(UI_PLUGINS_FLAG_ID) === true;
   const pluginDevActive = optionalService(handle, IAgentPluginDevService)?.isActive === true;
+  const pluginModeService = isMain ? optionalService(handle, IAgentPluginModeService) : undefined;
+  const pluginModes = pluginModeService?.activeModes;
+  const includePluginModes =
+    pluginModes !== undefined &&
+    (uiPluginsEnabled || pluginModeService?.hasConfiguredModes === true || pluginModes.length > 0);
   const settings = {
     model: text(model),
     missing_model: missingModel,
@@ -62,6 +68,7 @@ export function readAgentState(handle: IAgentScopeHandle | undefined, running: b
     swarm_mode: optionalService(handle, IAgentSwarmService)?.isActive === true,
     tower_mode: optionalService(handle, IAgentTowerService)?.isActive === true,
     ...(uiPluginsEnabled || pluginDevActive ? { plugin_dev_mode: pluginDevActive } : {}),
+    ...(includePluginModes ? { plugin_modes: [...pluginModes] } : {}),
   };
   const compaction = optionalService(handle, IAgentFullCompactionService);
   const compacting = compaction?.compacting ?? null;

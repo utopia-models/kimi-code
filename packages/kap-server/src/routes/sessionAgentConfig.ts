@@ -10,6 +10,7 @@ import {
   IAgentTowerService,
   ISessionPermissionModeCoordinator,
   resumeSessionById,
+  setAgentPluginModes,
   towerEnterFailureMessage,
   type BindAgentInput,
   type ISessionScopeHandle,
@@ -142,6 +143,9 @@ export async function applyAgentConfigToSession(
   }
   if (agentConfig.plugin_dev_mode !== undefined) {
     await agent.accessor.get(IAgentPluginDevService).setActive(agentConfig.plugin_dev_mode);
+  }
+  if (agentConfig.plugin_modes !== undefined) {
+    await setAgentPluginModes(agent.accessor, agentConfig.plugin_modes);
   }
   if (agentConfig.goal_objective !== undefined && agentConfig.goal_control !== 'edit') {
     await agent.accessor

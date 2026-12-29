@@ -190,6 +190,7 @@
     "POST /api/v1/sessions/{session_id}:continue": { "kind": "product", "domain": "sessions", "status": "route" },
     "POST /api/v1/sessions/{session_id}:delete": { "kind": "product", "domain": "sessions", "status": "route" },
     "POST /api/v1/sessions/{session_id}:fork": { "kind": "product", "domain": "sessions", "status": "route" },
+    "POST /api/v1/sessions/{session_id}:import": { "kind": "product", "domain": "sessions", "status": "route" },
     "POST /api/v1/sessions/{session_id}:reload": { "kind": "product", "domain": "sessions", "status": "route" },
     "POST /api/v1/sessions/{session_id}:restore": { "kind": "product", "domain": "sessions", "status": "route" },
     "POST /api/v1/sessions/{session_id}:takeover": { "kind": "product", "domain": "sessions", "status": "route" },

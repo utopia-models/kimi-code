@@ -15,6 +15,7 @@ import { resolveBuiltinIconName, type IconName } from '../../ui/icons/icons';
 import type {
   AppApprovalRequest,
   AppPluginCapabilities,
+  AppPluginContributedMode,
   AppPluginDiagnosticLogKind,
   AppPluginPermissionScope,
   AppPluginSandboxPermission,
@@ -26,6 +27,7 @@ import type {
   AppQuestionRequest,
   AppRegisterPluginProviderInput,
   AppSessionInteractions,
+  AppVisibilityClientKind,
   ApprovalDecision,
   GitStatusEntry,
   KimiEventConnection,
@@ -80,6 +82,7 @@ import {
   onPluginsShelfMutated,
   usePlugins,
 } from '../composables/plugins/usePlugins';
+import { promoteHiddenSession } from '../composables/useHiddenSessionPromotion';
 import { useMainConversation } from '../composables/useMainConversation';
 import { useSessionModes } from '../composables/useSessionModes';
 import { useWorkspaceViews } from '../composables/useWorkspaceViews';
@@ -281,6 +284,19 @@ export interface UiPluginSessionCardEntry {
   data: PluginSessionCardData | null;
 }
 
+export interface UiPluginModeEntry {
+  key: string;
+  pluginId: string;
+  pluginDisplayName: string;
+  id: string;
+  title: string;
+  description?: string;
+  icon: IconName;
+  iconDataUri?: string;
+  slashCommand?: string;
+  tools?: readonly string[];
+}
+
 export interface UiPluginCommandEntry {
   key: string;
   pluginId: string;
@@ -288,6 +304,7 @@ export interface UiPluginCommandEntry {
   name: string;
   slashName: string;
   description: string;
+  modeKey?: string;
 }
 
 export interface UiPluginMentionSourceEntry {
@@ -1419,6 +1436,53 @@ function resolveEffectiveContributionTitle(instance: PluginSandboxInstance, kind
   const matched = (instance.manifest[kind] as ReadonlyArray<{ id: string; title: string }> | undefined)?.find((it) => it.id === id);
   return matched && matched.title.trim() ? matched.title : (fallback ?? id);
 }
+
+function extractModeLocaleField(
+  dict: Record<string, unknown>,
+  modeId: string,
+  field: 'title' | 'description',
+): string | undefined {
+  const flat = dict[`modes.${modeId}.${field}`] ?? dict[`ui.modes.${modeId}.${field}`];
+  if (typeof flat === 'string' && flat.trim()) return flat.trim();
+  for (const container of [dict['modes'], (dict['ui'] as Record<string, unknown> | undefined)?.['modes']]) {
+    if (!container || typeof container !== 'object' || Array.isArray(container)) continue;
+    const entry = (container as Record<string, unknown>)[modeId];
+    if (typeof entry === 'string') {
+      if (field === 'title' && entry.trim()) return entry.trim();
+      continue;
+    }
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const val = (entry as Record<string, unknown>)[field];
+      if (typeof val === 'string' && val.trim()) return val.trim();
+    }
+  }
+  return undefined;
+}
+
+function resolveEffectiveModeCopy(
+  instance: PluginSandboxInstance,
+  mode: AppPluginContributedMode,
+): { title: string; description?: string } {
+  let localizedTitle: string | undefined;
+  let localizedDescription: string | undefined;
+  if (instance.interfaceLocales) {
+    const entries = Object.entries(instance.interfaceLocales)
+      .filter(([, d]) => typeof d === 'object' && d !== null && !Array.isArray(d))
+      .map(([k, d]) => [normLocale(k), d] as const);
+    for (const dict of rankByLocale(entries, currentLocale.value)) {
+      if (localizedTitle === undefined) {
+        localizedTitle = extractModeLocaleField(dict, mode.id, 'title');
+      }
+      if (localizedDescription === undefined) {
+        localizedDescription = extractModeLocaleField(dict, mode.id, 'description');
+      }
+      if (localizedTitle !== undefined && localizedDescription !== undefined) break;
+    }
+  }
+  const title = localizedTitle ?? (mode.title.trim() || mode.id);
+  const description = localizedDescription ?? (mode.description?.trim() || undefined);
+  return { title, ...(description !== undefined ? { description } : {}) };
+}
 const UNSAFE_TOOL_TEMPLATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 function renderHostToolTitleTemplate(template: string, args: Readonly<Record<string, unknown>>): string {
   return template.replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g, (_m, rawPath: string) => {
@@ -2021,12 +2085,14 @@ export function handlePluginConversationFrame(
 
 function buildSessionModes(sessionId: string) {
   const agentState = agentStatesStore().stateOf(sessionId, 'main'), modes = modeStore();
+  const activePluginModes = modes.pluginModesBySession[sessionId] ?? agentState?.pluginModes ?? [];
   return {
     planMode: modes.planModeBySession[sessionId] ?? modes.planArmedBySession[sessionId] ?? agentState?.planMode ?? false,
     permissionMode: permissionsStore().forSession(sessionId) ?? agentState?.permissionMode ?? permissionsStore().resolvedDefault ?? 'manual',
     thinking: (modes.thinkingBySession[sessionId] ?? agentState?.thinking ?? 'off') as string | boolean,
     swarmMode: modes.swarmModeBySession[sessionId] ?? agentState?.swarmMode ?? false,
     towerMode: modes.towerModeBySession[sessionId] ?? agentState?.towerMode ?? false,
+    ...(activePluginModes.length > 0 ? { pluginModes: [...activePluginModes] } : {}),
   };
 }
 
@@ -2060,13 +2126,13 @@ function buildSessionPendingInteractions(sessionId: string, source?: AppSessionI
   return out;
 }
 function formatPluginSessionRecord(
-  s: { id: string; title: string; workspaceId?: string; cwd: string; mainTurnActive?: boolean; busy: boolean; pendingInteraction?: string; worktree?: { path?: string; branch?: string } },
+  s: { id: string; title: string; workspaceId?: string; cwd: string; mainTurnActive?: boolean; busy: boolean; pendingInteraction?: string; visibility?: readonly string[]; worktree?: { path?: string; branch?: string } },
   model: { id: string; displayName: string; maxContextSize: number; capabilities: readonly string[] },
   tokens: { used: number; max: number },
   pendingInteractions: ReturnType<typeof buildSessionPendingInteractions>,
 ): Record<string, unknown> {
   const fk = pendingInteractions[0]?.kind, pendingInteraction = s.pendingInteraction && s.pendingInteraction !== 'none' ? s.pendingInteraction : fk === 'approval' || fk === 'question' ? fk : 'none';
-  return { id: s.id, title: s.title, workspaceId: s.workspaceId ?? '', cwd: s.cwd, activity: s.mainTurnActive ? 'turn' : s.busy ? 'background' : 'idle', pendingInteraction, pendingInteractions, modes: buildSessionModes(s.id), worktree: buildSessionWorktree(s), todos: buildSessionTodos(s.id), model, goal: goalStore().goalBySession[s.id] ?? null, tokens };
+  return { id: s.id, title: s.title, workspaceId: s.workspaceId ?? '', cwd: s.cwd, activity: s.mainTurnActive ? 'turn' : s.busy ? 'background' : 'idle', pendingInteraction, pendingInteractions, modes: buildSessionModes(s.id), worktree: buildSessionWorktree(s), todos: buildSessionTodos(s.id), model, goal: goalStore().goalBySession[s.id] ?? null, tokens, ...(s.visibility !== undefined && s.visibility.length === 0 ? { visibility: [] } : {}) };
 }
 function buildSessionInfo(sessionId: string): Record<string, unknown> | null {
   const session = sessionsStore().sessions.find((s) => s.id === sessionId);
@@ -4103,6 +4169,43 @@ async function handleRpcRequest(
       const removedTurnIds = await api.undoSession(sessionId, turnId, agentId);
       return { sessionId, removedTurnIds: [...removedTurnIds] };
     }
+    case 'session.setMode': {
+      assertScopePermission(instance, 'session:write', method);
+      const rawModeId = typeof params['modeId'] === 'string' ? params['modeId'].trim() : '';
+      if (!rawModeId) throw new Error('session.setMode requires modeId');
+      const localModeId = rawModeId.startsWith(`${pluginId}:`)
+        ? rawModeId.slice(pluginId.length + 1)
+        : rawModeId;
+      if (localModeId.includes(':')) {
+        throw new Error(`Plugin "${pluginId}" can only toggle its own declared modes`);
+      }
+      const declared = (instance.manifest.modes ?? []).some((m) => m.id === localModeId);
+      if (!declared) {
+        throw new Error(`Mode "${localModeId}" is not declared by plugin "${pluginId}"`);
+      }
+      const modeKey = `${pluginId}:${localModeId}`;
+      const active = Boolean(params['active']);
+      const explicitSessionId =
+        typeof params['sessionId'] === 'string' && params['sessionId'].trim().length > 0
+          ? params['sessionId'].trim()
+          : undefined;
+      if (explicitSessionId === undefined || explicitSessionId === sessionsStore().activeSessionId) {
+        useSessionModes().setPluginMode(modeKey, active);
+        return { modeKey, active, pluginModes: [...useSessionModes().pluginModes.value] };
+      }
+      const existing =
+        modeStore().pluginModesBySession[explicitSessionId] ??
+        agentStatesStore().stateOf(explicitSessionId, 'main')?.pluginModes ??
+        [];
+      const nextModes = active
+        ? [...new Set([...existing, modeKey])]
+        : existing.filter((item) => item !== modeKey);
+      const updated = await api.updateSession(explicitSessionId, { pluginModes: nextModes });
+      if (updated.agent !== undefined) {
+        agentStatesStore().applySettings(explicitSessionId, 'main', updated.agent);
+      }
+      return { modeKey, active, pluginModes: nextModes };
+    }
     case 'session.fork':
     case 'workspace.forkSession': {
       assertAnyScopePermission(instance, ['workspace:sessions', 'workspace:all'], method);
@@ -4286,10 +4389,18 @@ async function handleRpcRequest(
           ? params['limit']
           : 50;
       const includeArchived = params['includeArchived'] === true;
+      const rawVisibility = params['visibility'];
+      const visibility =
+        rawVisibility === 'visible' || rawVisibility === 'hidden' || rawVisibility === 'all'
+          ? rawVisibility
+          : params['includeHidden'] === true
+            ? 'all'
+            : undefined;
       const page = await api.listSessions({
         workspaceId: requestedWsId,
         pageSize: limit,
         archived: includeArchived ? 'all' : false,
+        ...(visibility !== undefined ? { visibility } : {}),
         include: 'git',
       });
       return page.items.map((s) => ({
@@ -4299,6 +4410,7 @@ async function handleRpcRequest(
         cwd: s.cwd,
         activity: s.mainTurnActive ? 'turn' : s.busy ? 'background' : 'idle',
         updatedAt: s.updatedAt,
+        ...(s.visibility !== undefined ? { visibility: s.visibility } : {}),
         ...(s.pullRequest || s.worktree?.branch
           ? {
               git: {
@@ -4322,6 +4434,20 @@ async function handleRpcRequest(
           ? params['agentProfileId'].trim()
           : undefined;
       const hidden = params['hidden'] === true;
+      const validVisibilityKinds = new Set<AppVisibilityClientKind>(['desktop', 'cli', 'vscode', 'acp']);
+      const rawVisibilityArr = Array.isArray(params['visibility']) ? params['visibility'] : undefined;
+      const filteredVisibility = rawVisibilityArr?.filter(
+        (item): item is AppVisibilityClientKind =>
+          typeof item === 'string' && validVisibilityKinds.has(item as AppVisibilityClientKind),
+      );
+      const explicitVisibility =
+        rawVisibilityArr === undefined
+          ? undefined
+          : rawVisibilityArr.length === 0
+            ? ([] as AppVisibilityClientKind[])
+            : filteredVisibility !== undefined && filteredVisibility.length > 0
+              ? filteredVisibility
+              : undefined;
       const toolsOption =
         params['tools'] === 'none'
           ? 'none'
@@ -4334,6 +4460,7 @@ async function handleRpcRequest(
         cwd: ws?.root,
         model: typeof params['model'] === 'string' ? params['model'] : undefined,
         ...(hidden ? { hidden: true } : {}),
+        ...(explicitVisibility !== undefined ? { visibility: explicitVisibility } : {}),
         ...(toolsOption !== undefined ? { tools: toolsOption } : {}),
         ...(agentProfileId !== undefined ? { agentProfileId } : {}),
         ...(rawWorktree !== undefined
@@ -4351,6 +4478,14 @@ async function handleRpcRequest(
       if (params['permissionMode'] === 'manual' || params['permissionMode'] === 'auto') {
         await api.updateSession(created.id, { permissionMode: params['permissionMode'] });
       }
+      if (Array.isArray(params['pluginModes'])) {
+        const requestedModes = params['pluginModes'].filter(
+          (item): item is string => typeof item === 'string' && item.trim().length > 0,
+        );
+        if (requestedModes.length > 0) {
+          await api.updateSession(created.id, { pluginModes: requestedModes });
+        }
+      }
       if (typeof params['initialPrompt'] === 'string' && params['initialPrompt'].trim().length > 0) {
         await api.submitPrompt(created.id, {
           promptId: newPromptId(),
@@ -4362,10 +4497,16 @@ async function handleRpcRequest(
         id: created.id,
         workspaceId: created.workspaceId ?? requestedWsId ?? '',
         cwd: created.cwd,
+        ...(created.visibility !== undefined ? { visibility: created.visibility } : {}),
       };
     }
     case 'workspace.activateSession': {
-      assertAnyScopePermission(instance, ['workspace:sessions', 'workspace:read', 'workspace:all'], method);
+      const promote = params['promote'] === true && params['preview'] !== true;
+      if (promote) {
+        assertAnyScopePermission(instance, ['workspace:sessions', 'workspace:all'], method);
+      } else {
+        assertAnyScopePermission(instance, ['workspace:sessions', 'workspace:read', 'workspace:all'], method);
+      }
       const rawSessionId = params['sessionId'];
       const sessionId =
         typeof rawSessionId === 'string'
@@ -4378,12 +4519,55 @@ async function handleRpcRequest(
       if (!sessionId) throw new Error('workspace.activateSession requires sessionId');
       activePluginPageKey.value = null;
       sessionShellStore().mainView = 'chat';
+      if (promote) {
+        await promoteHiddenSession(sessionId, {
+          activate: true,
+          selectSession: delegates.selectSession
+            ? (id) => delegates.selectSession!(id)
+            : async (id) => {
+                sessionsStore().setActiveSessionId(id);
+              },
+        });
+        return null;
+      }
       if (delegates.selectSession) {
         await delegates.selectSession(sessionId);
       } else {
         sessionsStore().setActiveSessionId(sessionId);
       }
       return null;
+    }
+    case 'workspace.promoteSession': {
+      assertAnyScopePermission(instance, ['workspace:sessions', 'workspace:all'], method);
+      const rawSessionId = params['sessionId'];
+      const sessionId =
+        typeof rawSessionId === 'string'
+          ? rawSessionId.trim()
+          : typeof rawSessionId === 'object' &&
+              rawSessionId !== null &&
+              typeof (rawSessionId as { sessionId?: unknown }).sessionId === 'string'
+            ? (rawSessionId as { sessionId: string }).sessionId.trim()
+            : '';
+      if (!sessionId) throw new Error('workspace.promoteSession requires sessionId');
+      const shouldActivate = params['activate'] !== false;
+      if (shouldActivate) {
+        activePluginPageKey.value = null;
+        sessionShellStore().mainView = 'chat';
+      }
+      const promoted = await promoteHiddenSession(sessionId, {
+        activate: shouldActivate,
+        selectSession: delegates.selectSession
+          ? (id) => delegates.selectSession!(id)
+          : async (id) => {
+              sessionsStore().setActiveSessionId(id);
+            },
+      });
+      return {
+        id: promoted.id,
+        workspaceId: promoted.workspaceId ?? '',
+        cwd: promoted.cwd,
+        ...(promoted.visibility !== undefined ? { visibility: promoted.visibility } : {}),
+      };
     }
     case 'workspace.removeWorktree': {
       assertAnyScopePermission(instance, ['workspace:sessions', 'workspace:all'], method);
@@ -6444,12 +6628,50 @@ function parseCommandToken(rawCmd: string): {
 export function findPluginSlashCommand(rawCmd: string): UiPluginCommandEntry | undefined {
   const parsed = parseCommandToken(rawCmd);
   if (!parsed || RESERVED_BUILTIN_SLASH_COMMANDS.has(parsed.name.toLowerCase())) return undefined;
+  const targetName = parsed.name.toLowerCase();
   if (parsed.explicitPluginId !== undefined) {
     const inst = instances[parsed.explicitPluginId];
-    if (!inst || !hasScopePermission(inst.effectivePermissions, 'commands:register')) {
+    if (!inst) return undefined;
+    if (!inst.disabledCapabilities.has('modes')) {
+      const matchedMode = (inst.manifest.modes ?? []).find(
+        (m) => m.slashCommand?.toLowerCase() === targetName,
+      );
+      if (matchedMode !== undefined && matchedMode.slashCommand !== undefined) {
+        const copy = resolveEffectiveModeCopy(inst, matchedMode);
+        return {
+          key: `${inst.pluginId}:mode:${matchedMode.id}`,
+          pluginId: inst.pluginId,
+          pluginDisplayName: inst.displayName,
+          name: matchedMode.slashCommand,
+          slashName: `/${matchedMode.slashCommand}`,
+          description: copy.description ?? copy.title,
+          modeKey: `${inst.pluginId}:${matchedMode.id}`,
+        };
+      }
+    }
+    if (!hasScopePermission(inst.effectivePermissions, 'commands:register')) {
       return undefined;
     }
     return inst.commands.get(parsed.name);
+  }
+  for (const instance of orderedInstances()) {
+    if (!instance.disabledCapabilities.has('modes')) {
+      const matchedMode = (instance.manifest.modes ?? []).find(
+        (m) => m.slashCommand?.toLowerCase() === targetName,
+      );
+      if (matchedMode !== undefined && matchedMode.slashCommand !== undefined) {
+        const copy = resolveEffectiveModeCopy(instance, matchedMode);
+        return {
+          key: `${instance.pluginId}:mode:${matchedMode.id}`,
+          pluginId: instance.pluginId,
+          pluginDisplayName: instance.displayName,
+          name: matchedMode.slashCommand,
+          slashName: `/${matchedMode.slashCommand}`,
+          description: copy.description ?? copy.title,
+          modeKey: `${instance.pluginId}:${matchedMode.id}`,
+        };
+      }
+    }
   }
   for (const instance of Object.values(instances)) {
     if (!instance || !hasScopePermission(instance.effectivePermissions, 'commands:register')) {
@@ -6466,6 +6688,10 @@ export async function runPluginSlashCommand(rawCmd: string): Promise<boolean> {
   if (!parsed || RESERVED_BUILTIN_SLASH_COMMANDS.has(parsed.name.toLowerCase())) return false;
   const entry = findPluginSlashCommand(rawCmd);
   if (!entry) return false;
+  if (entry.modeKey !== undefined) {
+    useSessionModes().togglePluginMode(entry.modeKey);
+    return true;
+  }
   const booted = await ensurePluginSandboxBooted(entry.pluginId);
   if (!booted) return false;
   const instance = instances[entry.pluginId];
@@ -7031,7 +7257,7 @@ export function startUiPluginHost(options?: {
     ));
   };
   watchSessionDigest(() => [...sessionsStore().sessions.map((s) => s.id), ...Object.keys(agentStatesStore().bySession), ...globalWatchedSessionRefs.keys()], buildSessionTodos, (sid, todos, isNew) => { if (!isNew || todos.length > 0) emitPluginSessionEvent({ type: 'todos.updated', sessionId: sid, todos, data: { todos } }); });
-  watchSessionDigest(() => [...sessionsStore().sessions.map((s) => s.id), ...Object.keys(agentStatesStore().bySession), ...Object.keys(modeStore().planModeBySession), ...Object.keys(modeStore().planArmedBySession), ...Object.keys(modeStore().swarmModeBySession), ...Object.keys(modeStore().towerModeBySession), ...Object.keys(modeStore().thinkingBySession), ...Object.keys(permissionsStore().explicit), ...Object.keys(permissionsStore().modes), ...globalWatchedSessionRefs.keys()], buildSessionModes, (sid, modes, isNew) => { if (!isNew) emitPluginSessionEvent({ type: 'modes.updated', sessionId: sid, modes, data: { modes } }); });
+  watchSessionDigest(() => [...sessionsStore().sessions.map((s) => s.id), ...Object.keys(agentStatesStore().bySession), ...Object.keys(modeStore().planModeBySession), ...Object.keys(modeStore().planArmedBySession), ...Object.keys(modeStore().swarmModeBySession), ...Object.keys(modeStore().towerModeBySession), ...Object.keys(modeStore().pluginModesBySession), ...Object.keys(modeStore().thinkingBySession), ...Object.keys(permissionsStore().explicit), ...Object.keys(permissionsStore().modes), ...globalWatchedSessionRefs.keys()], buildSessionModes, (sid, modes, isNew) => { if (!isNew) emitPluginSessionEvent({ type: 'modes.updated', sessionId: sid, modes, data: { modes } }); });
 
   stops.push(
     watch(
@@ -7345,10 +7571,61 @@ export function movePluginPageOrder(pageKey: string, direction: 'up' | 'down'): 
   return true;
 }
 
+const registeredModes: ComputedRef<UiPluginModeEntry[]> = computed(() => {
+  if (registryVersion.value < 0) return [];
+  const list: UiPluginModeEntry[] = [];
+  for (const instance of orderedInstances()) {
+    if (instance.disabledCapabilities.has('modes')) continue;
+    for (const mode of instance.manifest.modes ?? []) {
+      const copy = resolveEffectiveModeCopy(instance, mode);
+      const rawIcon = mode.icon ?? instance.manifest.icon;
+      const iconDataUri =
+        rawIcon !== undefined && isSafePluginDataImageUri(rawIcon) ? rawIcon : undefined;
+      const icon = resolveBuiltinIconName(rawIcon) ?? 'plugin';
+      list.push({
+        key: `${instance.pluginId}:${mode.id}`,
+        pluginId: instance.pluginId,
+        pluginDisplayName: instance.displayName,
+        id: mode.id,
+        title: copy.title,
+        ...(copy.description !== undefined ? { description: copy.description } : {}),
+        icon,
+        ...(iconDataUri !== undefined ? { iconDataUri } : {}),
+        ...(mode.slashCommand !== undefined ? { slashCommand: mode.slashCommand } : {}),
+        ...(mode.tools !== undefined ? { tools: mode.tools } : {}),
+      });
+    }
+  }
+  return list;
+});
+
 const pluginSlashCommands: ComputedRef<SlashCommand[]> = computed(() => {
   if (registryVersion.value < 0) return [];
-  const allCmds: RegisteredCommandInternal[] = [];
+  const allCmds: Array<{
+    name: string;
+    slashName: string;
+    pluginId: string;
+    pluginDisplayName: string;
+    description: string;
+    noArgs?: boolean;
+  }> = [];
   const countByName = new Map<string, number>();
+
+  for (const mode of registeredModes.value) {
+    if (!mode.slashCommand) continue;
+    const lower = mode.slashCommand.toLowerCase();
+    if (RESERVED_BUILTIN_SLASH_COMMANDS.has(lower)) continue;
+    allCmds.push({
+      name: mode.slashCommand,
+      slashName: `/${mode.slashCommand}`,
+      pluginId: mode.pluginId,
+      pluginDisplayName: mode.pluginDisplayName,
+      description: mode.description ?? mode.title,
+      noArgs: true,
+    });
+    countByName.set(lower, (countByName.get(lower) ?? 0) + 1);
+  }
+
   for (const instance of Object.values(instances)) {
     if (
       !instance ||
@@ -7358,21 +7635,26 @@ const pluginSlashCommands: ComputedRef<SlashCommand[]> = computed(() => {
       continue;
     }
     for (const cmd of instance.commands.values()) {
+      const lower = cmd.name.toLowerCase();
       allCmds.push(cmd);
-      countByName.set(cmd.name, (countByName.get(cmd.name) ?? 0) + 1);
+      countByName.set(lower, (countByName.get(lower) ?? 0) + 1);
     }
   }
   return allCmds.map((cmd) => {
-    const collided = (countByName.get(cmd.name) ?? 0) > 1;
+    const collided = (countByName.get(cmd.name.toLowerCase()) ?? 0) > 1;
     if (!collided) {
       return {
         name: cmd.slashName,
         desc: cmd.description,
+        isSkill: true,
+        ...(cmd.noArgs ? { noArgs: true } : {}),
       };
     }
     return {
       name: `/${cmd.pluginId}:${cmd.name}`,
       desc: `[${cmd.pluginDisplayName}] ${cmd.description}`,
+      isSkill: true,
+      ...(cmd.noArgs ? { noArgs: true } : {}),
     };
   });
 });
@@ -7434,6 +7716,7 @@ export function useUiPlugins(): {
   marketplacePages: ComputedRef<UiPluginMarketplacePageEntry[]>;
   panels: ComputedRef<UiPluginPanelEntry[]>;
   sessionCards: ComputedRef<UiPluginSessionCardEntry[]>;
+  modes: ComputedRef<UiPluginModeEntry[]>;
   canMovePageOrder: typeof canMovePluginPageOrder;
   movePageOrder: typeof movePluginPageOrder;
   slashCommands: ComputedRef<SlashCommand[]>;
@@ -7483,6 +7766,7 @@ export function useUiPlugins(): {
     marketplacePages: registeredMarketplacePages,
     panels: registeredPanels,
     sessionCards: registeredSessionCards,
+    modes: registeredModes,
     canMovePageOrder: canMovePluginPageOrder,
     movePageOrder: movePluginPageOrder,
     slashCommands: pluginSlashCommands,

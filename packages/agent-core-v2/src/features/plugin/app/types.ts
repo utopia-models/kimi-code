@@ -3,6 +3,7 @@ import type { HookDefConfig } from '#/features/externalHooks/hookConfig';
 import type { McpServerConfig } from '#/mcpCore/config-schema';
 
 import type {
+  PluginContributedMode,
   PluginContributedPage,
   PluginContributedPanel,
   PluginContributedSessionCard,
@@ -67,6 +68,7 @@ export interface PluginUiLocaleOverrides {
   readonly panels?: Readonly<Record<string, string>>;
   readonly sessionCards?: Readonly<Record<string, string>>;
   readonly marketplaces?: Readonly<Record<string, string>>;
+  readonly modes?: Readonly<Record<string, PluginUiSettingLocaleOverride>>;
   readonly settings?: Readonly<Record<string, PluginUiSettingLocaleOverride>>;
 }
 
@@ -104,6 +106,7 @@ export interface PluginManifest {
   readonly pages?: readonly PluginContributedPage[];
   readonly panels?: readonly PluginContributedPanel[];
   readonly sessionCards?: readonly PluginContributedSessionCard[];
+  readonly modes?: readonly PluginContributedMode[];
   readonly settings?: readonly PluginUiSetting[];
   readonly permissions?: PluginUiPermissions;
   readonly trustLevel?: PluginTrustLevel;
@@ -317,6 +320,21 @@ export interface EnabledPluginSessionStart {
 export interface EnabledPluginSystemPrompt {
   readonly pluginId: string;
   readonly content: string;
+}
+
+export interface EnabledPluginMode {
+  readonly key: string;
+  readonly pluginId: string;
+  readonly id: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly icon?: string;
+  readonly slashCommand?: string;
+  readonly tools: readonly string[];
+  readonly systemReminder?: string;
+  readonly mcpServerMap: Readonly<Record<string, string>>;
+  readonly mcpRuntimeServerNames: readonly string[];
+  readonly managed?: boolean;
 }
 
 export interface ReloadSummary {

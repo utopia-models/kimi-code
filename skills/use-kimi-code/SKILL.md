@@ -46,7 +46,7 @@ For richer session workflows -- such as bidirectional session handoff (`HandOff`
      ```sh
      curl -sf -H "Authorization: Bearer ${TOKEN}" "${ORIGIN}/api/v1/kap.md"
      ```
-     (Follow its workspace placement rule when creating sessions -- e.g. reusing `$KIMI_CODE_WORKSPACE_ID` or matching `GET /api/v1/workspaces` so new sessions land in the user's active workspace.)
+     (Follow its workspace placement rule when creating sessions -- e.g. reusing `$KIMI_CODE_WORKSPACE_ID` or matching `GET /api/v1/workspaces` so new sessions land in the user's active workspace. When spawning background child subtasks that should not clutter the user's sidebar or trigger unread notifications, create them with `visibility: []` / `hidden: true`, and promote a session into the user's visible list via `:import` as documented in `kap.md` when user handoff is needed.)
    - **Exact REST endpoint parameters & response schemas (OpenAPI 3.0)**:
      ```sh
      curl -sf -H "Authorization: Bearer ${TOKEN}" "${ORIGIN}/openapi.json"

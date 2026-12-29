@@ -75,24 +75,33 @@ const { activeSessionId: sessionId } = useActiveSession();
 const { chatGateVerdict: gateVerdict } = useChatGate();
 const { thinking } = storeToRefs(modeStore());
 const { experimentalFlags } = storeToRefs(configStore());
-const { swarmMode, towerMode, toggleSwarmMode, toggleTowerMode } = useSessionModes();
+const { swarmMode, towerMode, pluginModes, toggleSwarmMode, toggleTowerMode, togglePluginMode } = useSessionModes();
 const { setPermission } = useSessionPermission();
 const { models, recentModelIds: recentIds, refreshAllProviders } = useModelProvider();
 const { selectModel, saveModelSelection, setSessionModel, setThinking } = useModelSwitching();
 const { status } = useConversationStatus();
-const { pluginDevMode, togglePluginDevMode } = useUiPlugins();
+const { pluginDevMode, togglePluginDevMode, modes: availablePluginModes } = useUiPlugins();
 
 const towerEnabled = computed(() => experimentalFlags.value['tower'] === true);
 const uiPluginsEnabled = computed(() => experimentalFlags.value['ui_plugins'] === true);
 const swarmOn = computed(() => swarmMode.value === true);
 const towerOn = computed(() => towerMode.value === true);
 const pluginDevOn = computed(() => pluginDevMode.value === true);
+const activePluginModeChips = computed(() => {
+  if (props.isSideChat || !uiPluginsEnabled.value) return [];
+  const byKey = new Map(availablePluginModes.value.map((m) => [m.key, m]));
+  return pluginModes.value.flatMap((key) => {
+    const found = byKey.get(key);
+    return found ? [found] : [];
+  });
+});
 const hasModeChips = computed(
   () =>
     !props.isSideChat &&
     (swarmOn.value ||
       (towerOn.value && towerEnabled.value) ||
-      (pluginDevOn.value && uiPluginsEnabled.value)),
+      (pluginDevOn.value && uiPluginsEnabled.value) ||
+      activePluginModeChips.value.length > 0),
 );
 
 const sendLabel = computed(() => t('composer.send'));
@@ -558,6 +567,7 @@ watch(
     swarmOn,
     towerOn,
     pluginDevOn,
+    () => activePluginModeChips.value.map((m) => `${m.key}:${m.title}`).join(','),
     pillThinkingSuffix,
     pillModelLabel,
     pillRetirementNotice,
@@ -983,6 +993,34 @@ defineExpose({
             <Icon name="close" size="sm" />
           </IconButton>
         </span>
+
+        <span
+          v-for="modeChip in activePluginModeChips"
+          :key="modeChip.key"
+          class="plugin-mode-chip"
+          :data-plugin-mode="modeChip.key"
+        >
+          <Tooltip :text="modeChip.description || modeChip.title">
+            <img
+              v-if="modeChip.iconDataUri"
+              :src="modeChip.iconDataUri"
+              alt=""
+              class="plugin-mode-ic plugin-mode-ic-img"
+            />
+            <Icon v-else class="plugin-mode-ic" :name="modeChip.icon" size="md" />
+            <span class="plugin-mode-label">{{ modeChip.title }}</span>
+          </Tooltip>
+          <IconButton
+            class="plugin-mode-x"
+            size="sm"
+            :label="t('status.pluginModeDismiss', { title: modeChip.title })"
+            :tooltip="t('status.pluginModeDismiss', { title: modeChip.title })"
+            @mousedown.prevent
+            @click.stop="togglePluginMode(modeChip.key)"
+          >
+            <Icon name="close" size="sm" />
+          </IconButton>
+        </span>
       </div>
     </div>
 
@@ -1284,6 +1322,7 @@ defineExpose({
 .swarm-chip,
 .tower-chip,
 .plugin-dev-chip,
+.plugin-mode-chip,
 .model-pill {
   position: relative;
   display: inline-flex;
@@ -1312,6 +1351,7 @@ defineExpose({
 .swarm-chip::after,
 .tower-chip::after,
 .plugin-dev-chip::after,
+.plugin-mode-chip::after,
 .model-pill::after {
   content: "";
   position: absolute;
@@ -1326,6 +1366,7 @@ defineExpose({
 .swarm-chip:hover::after,
 .tower-chip:hover::after,
 .plugin-dev-chip:hover::after,
+.plugin-mode-chip:hover::after,
 .model-pill:hover::after {
   opacity: 1;
 }
@@ -1335,12 +1376,14 @@ defineExpose({
 }
 .swarm-chip,
 .tower-chip,
-.plugin-dev-chip {
+.plugin-dev-chip,
+.plugin-mode-chip {
   cursor: default;
 }
 .swarm-x,
 .tower-x,
-.plugin-dev-x {
+.plugin-dev-x,
+.plugin-mode-x {
   margin-right: calc(var(--composer-control-size) / 2 - var(--space-3) - var(--icon-button-sm) / 2);
   color: inherit;
   opacity: 0;
@@ -1348,7 +1391,8 @@ defineExpose({
 }
 .swarm-chip .swarm-x,
 .tower-chip .tower-x,
-.plugin-dev-chip .plugin-dev-x {
+.plugin-dev-chip .plugin-dev-x,
+.plugin-mode-chip .plugin-mode-x {
   border-radius: var(--radius-full);
 }
 .swarm-chip:hover .swarm-x,
@@ -1356,7 +1400,9 @@ defineExpose({
 .tower-chip:hover .tower-x,
 .tower-x:focus-visible,
 .plugin-dev-chip:hover .plugin-dev-x,
-.plugin-dev-x:focus-visible {
+.plugin-dev-x:focus-visible,
+.plugin-mode-chip:hover .plugin-mode-x,
+.plugin-mode-x:focus-visible {
   opacity: 1;
 }
 @media (hover: none) {
@@ -1365,18 +1411,21 @@ defineExpose({
   }
   .swarm-chip,
   .tower-chip,
-  .plugin-dev-chip {
+  .plugin-dev-chip,
+  .plugin-mode-chip {
     margin-right: calc((var(--touch-target-min) - var(--icon-button-sm)) / 2 - var(--space-1));
   }
   .swarm-x,
   .tower-x,
-  .plugin-dev-x {
+  .plugin-dev-x,
+  .plugin-mode-x {
     opacity: 1;
     position: relative;
   }
   .swarm-x::before,
   .tower-x::before,
-  .plugin-dev-x::before {
+  .plugin-dev-x::before,
+  .plugin-mode-x::before {
     content: '';
     position: absolute;
     inset: calc(-1 * (var(--touch-target-min) - var(--icon-button-sm)) / 2);
@@ -1399,7 +1448,8 @@ defineExpose({
 .perm-pill,
 .swarm-chip,
 .tower-chip,
-.plugin-dev-chip {
+.plugin-dev-chip,
+.plugin-mode-chip {
   flex: none;
   padding-left: var(--space-2);
 }
@@ -1408,8 +1458,16 @@ defineExpose({
 .tower-ic,
 .tower-x,
 .plugin-dev-ic,
-.plugin-dev-x {
+.plugin-dev-x,
+.plugin-mode-ic,
+.plugin-mode-x {
   flex: none;
+}
+.plugin-mode-ic-img {
+  width: var(--p-ic-md);
+  height: var(--p-ic-md);
+  object-fit: contain;
+  display: block;
 }
 
 .labels-collapsed .perm-pill {
@@ -1422,7 +1480,8 @@ defineExpose({
 .labels-collapsed .perm-pill-label { display: none; }
 .labels-collapsed .swarm-chip,
 .labels-collapsed .tower-chip,
-.labels-collapsed .plugin-dev-chip {
+.labels-collapsed .plugin-dev-chip,
+.labels-collapsed .plugin-mode-chip {
   position: relative;
   width: var(--composer-control-size);
   height: var(--composer-control-size);
@@ -1432,16 +1491,20 @@ defineExpose({
 }
 .labels-collapsed .swarm-label,
 .labels-collapsed .tower-label,
-.labels-collapsed .plugin-dev-label { display: none; }
+.labels-collapsed .plugin-dev-label,
+.labels-collapsed .plugin-mode-label { display: none; }
 .labels-collapsed .swarm-ic,
 .labels-collapsed .tower-ic,
-.labels-collapsed .plugin-dev-ic { transition: opacity var(--duration-base) var(--ease-out); }
+.labels-collapsed .plugin-dev-ic,
+.labels-collapsed .plugin-mode-ic { transition: opacity var(--duration-base) var(--ease-out); }
 .labels-collapsed .swarm-chip:hover .swarm-ic,
 .labels-collapsed .tower-chip:hover .tower-ic,
-.labels-collapsed .plugin-dev-chip:hover .plugin-dev-ic { opacity: 0; }
+.labels-collapsed .plugin-dev-chip:hover .plugin-dev-ic,
+.labels-collapsed .plugin-mode-chip:hover .plugin-mode-ic { opacity: 0; }
 .labels-collapsed .swarm-x,
 .labels-collapsed .tower-x,
-.labels-collapsed .plugin-dev-x {
+.labels-collapsed .plugin-dev-x,
+.labels-collapsed .plugin-mode-x {
   position: absolute;
   inset: 0;
   width: auto;
@@ -1451,16 +1514,19 @@ defineExpose({
 @media (hover: none) {
   .labels-collapsed .swarm-chip,
   .labels-collapsed .tower-chip,
-  .labels-collapsed .plugin-dev-chip {
+  .labels-collapsed .plugin-dev-chip,
+  .labels-collapsed .plugin-mode-chip {
     width: var(--touch-target-min);
     height: var(--touch-target-min);
   }
   .labels-collapsed .swarm-chip:hover .swarm-ic,
   .labels-collapsed .tower-chip:hover .tower-ic,
-  .labels-collapsed .plugin-dev-chip:hover .plugin-dev-ic { opacity: 1; }
+  .labels-collapsed .plugin-dev-chip:hover .plugin-dev-ic,
+  .labels-collapsed .plugin-mode-chip:hover .plugin-mode-ic { opacity: 1; }
   .labels-collapsed .swarm-x,
   .labels-collapsed .tower-x,
-  .labels-collapsed .plugin-dev-x {
+  .labels-collapsed .plugin-dev-x,
+  .labels-collapsed .plugin-mode-x {
     inset: 0;
     width: auto;
     height: auto;
@@ -1469,7 +1535,8 @@ defineExpose({
   }
   .labels-collapsed .swarm-x::before,
   .labels-collapsed .tower-x::before,
-  .labels-collapsed .plugin-dev-x::before {
+  .labels-collapsed .plugin-dev-x::before,
+  .labels-collapsed .plugin-mode-x::before {
     inset: auto;
     top: 0;
     right: 0;
@@ -1480,7 +1547,8 @@ defineExpose({
   }
   .labels-collapsed .swarm-x :deep(svg),
   .labels-collapsed .tower-x :deep(svg),
-  .labels-collapsed .plugin-dev-x :deep(svg) {
+  .labels-collapsed .plugin-dev-x :deep(svg),
+  .labels-collapsed .plugin-mode-x :deep(svg) {
     position: absolute;
     top: calc(var(--space-1-5) / 2);
     right: calc(var(--space-1-5) / 2);

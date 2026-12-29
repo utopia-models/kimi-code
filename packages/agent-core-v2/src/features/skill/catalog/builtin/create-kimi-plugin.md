@@ -64,6 +64,17 @@ Place `kimi.plugin.json` at the root of the plugin directory. All UI slots and p
   "sessionCards": [
     { "id": "quota", "title": "Sprint Quota", "order": 10, "collapsed": false }
   ],
+  "modes": [
+    {
+      "id": "orchestrator",
+      "title": "Orchestrator",
+      "description": "Dispatch parallel background subtasks",
+      "icon": "git-branch",
+      "slashCommand": "orchestrate",
+      "tools": ["dispatch_subtask", "inspect_subtasks"],
+      "systemReminder": "./prompts/orchestrator.md"
+    }
+  ],
   "settings": [
     { "key": "endpoint", "title": "Service Endpoint", "type": "string", "default": "https://board.example.com" },
     { "key": "refreshSec", "title": "Refresh Interval (s)", "type": "number", "default": 30 },
@@ -112,6 +123,11 @@ Place `kimi.plugin.json` at the root of the plugin directory. All UI slots and p
   - **Inline `data:image/...` Data URI**: Safe `data:image/(svg+xml|png|jpeg|jpg|gif|webp|avif|x-icon|vnd.microsoft.icon);base64,...` (or `;utf8,...`) string up to `256 KB`.
   - **Host built-in icon name**: Built-in monochrome glyph name such as `"plugin"`, `"blocks"`, `"database"`, `"layout-grid"`, `"kanban"`, `"globe"`, `"terminal"`, or `"sparkles"`.
   - **Automatic inheritance**: When `pages[].icon` or `panels[].icon` (or `registerPage` / `registerPanel` `icon`) is omitted, it inherits the plugin's top-level `icon` before falling back to `"plugin"`.
+- **Declarative Session-Level `"modes"` (Tool Gating, `<system-reminder>` Injection, `+` Menu & Slash Toggle)**:
+  - Declare optional top-level `"modes"` in `kimi.plugin.json` (`[{ id, title, description?, icon?, slashCommand?, tools?, systemReminder? }]`), with i18n overrides in `locales/<lang>.json` via `modes.<id>.title` / `modes.<id>.description` (or nested `modes: { <id>: { title, description } }`).
+  - `systemReminder` accepts a packaged relative `.md` or `.txt` file path inside the plugin root (verified via `realpath` against traversal, `<= 32 KB`). While `<pluginId>:<modeId>` is active on a session (`SessionProfile` `plugin_modes`), Kimi Code injects that mode's `systemReminder` on each user turn and stops injecting as soon as the mode is turned off.
+  - **Session-gated tools**: Any plugin tool (`ctx.tools.register` or plugin `mcpServers` tool) listed in `modes[].tools` of an enabled plugin is **exposed to the model and callable only in sessions where a claiming mode is active**; plugin tools not listed in any `modes[].tools` retain their default session-wide behavior.
+  - **Client UI**: Enabled plugin modes appear automatically in the composer `+` menu, register `/<slashCommand>` for instant toggling, and render an active mode pill in the composer toolbar (with icon, localized title, and click-to-dismiss `×`); plugins can also read `session.modes.pluginModes` (`"session:read"`) and toggle their own mode via `await ctx.session.setMode(modeId, active)` (`"session:write"`).
 - **No Duplicate Top-Level Runtime Declarations**: Do **not** declare top-level `tools`, `mentions`, `chatRenderers`, `agentProfiles`, or object-array `commands` in `kimi.plugin.json`. Register runtime tools, slash commands, and `@` mentions in `activate(ctx)` via `permissions.scopes`. Top-level `commands` (`string | string[]`) is reserved exclusively for static Markdown command directories (`"./commands"`), and subagents are contributed exclusively via static `agents/*.md` files inside the plugin package.
 - **Two-Tier Extension Trust**:
   - `trustLevel: "sandbox"` (automatic default for pure `main` / HTTP or SSE MCP extensions): Runs inside an isolated opaque-origin `<iframe sandbox="allow-scripts">` without `allow-same-origin` or `allow-popups` and with zero access to host tokens.
@@ -190,10 +206,10 @@ Kimi Code never executes plugin JavaScript directly inside the host `kap-server`
   - `"session:read"`: Read session metadata (including `modes`, `worktree`, `todos`, and main + subagent `pendingInteractions`), turns, pending interactions, and stream session events (`ctx.session.getCurrent / get / listTurns / onEvent / listInteractions`, including `todos.updated`, `modes.updated`, and `turn.start` with `{ turnId, userText }`).
   - `"session:write"`: Fill drafts, send or run prompts, steer, cancel, rename, generate titles, compact, or undo turns (`ctx.session.fillDraft / sendPrompt / runPrompt / steer / cancel / rename / generateTitle / compact / undo`).
   - `"session:interactions"`: View and respond to tool approvals and questions in sessions (`ctx.session.listInteractions / respondApproval / respondQuestion`). Declare it only for approval desks.
-  - `"workspace:read"`: Read current project name, Git branch, pull request number, and session summaries (`ctx.workspace.getCurrent / listSessions`). **Never** grants background access to project source files; for single-file user imports, call `ctx.ui.pickFile({ accept? })`.
+  - `"workspace:read"`: Read current project name, Git branch, pull request number, and session summaries (`ctx.workspace.getCurrent / listSessions({ visibility?: 'visible' | 'hidden' | 'all' })`), or preview a session in the main chat area without modifying its visibility (`ctx.workspace.openSession(sessionId, { preview: true })`). **Never** grants background access to project source files; for single-file user imports, call `ctx.ui.pickFile({ accept? })`.
   - `"workspace:files"`: Read-only workspace file listing and UTF-8 text reading inside the open workspace or active session worktree (`ctx.workspace.listFiles / readText`), guarded by `realpath` boundary checks, sensitive-file guards (`.env`, private keys, credentials), and user deny rules.
   - `"workspace:git"`: Read-only structured Git status (`branch`, `headSha`, `entries: [{ path, status, staged }]`) inside the open workspace or active session worktree (`ctx.workspace.getGitStatus`).
-  - `"workspace:sessions"`: Create visible or hidden background sessions (`ctx.workspace.createSession({ hidden?, model?, tools? })`), fork, archive, restore, or delete sessions (`ctx.session.fork`, `ctx.workspace.forkSession / archiveSession / restoreSession / deleteSession`), switch active sessions, or clean up merged clean worktrees (`ctx.workspace.removeMergedWorktree`).
+  - `"workspace:sessions"`: Create visible or first-class hidden `visibility: []` background sessions (`ctx.workspace.createSession({ visibility: [], hidden?, model?, tools?, pluginModes? })`), promote a hidden session into the client's visible session list and switch to it (`ctx.workspace.promoteSession(sessionId)`), fork, archive, restore, or delete sessions (`ctx.session.fork`, `ctx.workspace.forkSession / archiveSession / restoreSession / deleteSession`), switch active sessions, or clean up merged clean worktrees (`ctx.workspace.removeMergedWorktree`).
   - `"workspace:all"`: List all workspaces and access non-active workspaces (`ctx.workspace.listWorkspaces`).
   - `"tools:register"`: Register runtime tools (`ctx.tools.register`) with dynamic `title(args)` presentation in the chat stream. Pass `disclosure: 'inline'` (default `'deferred'`) so tools registered before session start enter the first-turn inline tool baseline directly, callable without `select_tools` even on models without `dynamically_loaded_tools`.
   - `"hooks:register"`: Subscribe to lifecycle hooks (`ctx.hooks.on`, including `{ appendToolOutput }` on `PostToolUse`—appended after the full tool result without dropping content beyond the 2,000-character hook preview, subject to the engine's overall 50,000-character tool output cap—and bounded-await `{ additionalContext }` injection on `PostToolBatch`).
@@ -351,10 +367,10 @@ All three UI locations (`pages`, `panels`, `sessionCards`) share **one unified m
   - `ctx.fs`: `readText(path, { scope? })`, `writeText(path, text, { scope? })`, `readBytes(path, { scope? })`, `writeBytes(path, bytes, { scope? })`, `list(dir?, { scope? })`, `delete(path, { recursive?, scope? })` (200 MB quota, physically confined to `~/.kimi-code/plugin-data/<plugin-id>/global/` and `workspaces/<workspace-id>/`).
 - **Session & Agent Capabilities — Standard APIs (`ctx.workspace` + `ctx.session`)**:
   Every interaction with conversations and the Agent goes through these two objects:
-  - `ctx.workspace.getCurrent()` / `listSessions()` (`"workspace:read"`): current project, branch, and session summaries.
+  - `ctx.workspace.getCurrent()` / `listSessions({ visibility?: 'visible' | 'hidden' | 'all', includeArchived?, limit? })` (`"workspace:read"`): current project, branch, and visible or hidden `visibility: []` session summaries.
   - `ctx.workspace.listFiles(opts?)` / `readText(relativePath, opts?)` (`"workspace:files"`): read-only workspace directory listing and UTF-8 text reading without upgrading to `local-process`.
   - `ctx.workspace.getGitStatus(opts?)` (`"workspace:git"`): read-only Git branch, HEAD SHA, and changed file entries.
-  - `ctx.workspace.createSession({ hidden?, model?, tools? })` / `openSession(...)` / `activateSession(...)` (`"workspace:sessions"`): open a visible or hidden session for the Agent.
+  - `ctx.workspace.createSession({ visibility?: [], hidden?, model?, tools?, pluginModes? })` / `openSession(sessionId, { preview?: boolean })` / `promoteSession(sessionId)` (`"workspace:sessions"`): create first-class `visibility: []` background sessions (zero unread badges or notifications), preview them in the main chat view without adding them to the sidebar (`{ preview: true }`), or promote them into the client's visible session list via `:import` (`promoteSession`).
   - `ctx.session.getCurrent()` / `get(id)` / `listTurns({ sessionId })` / `onEvent(id, cb)` (`"session:read"`): read structured session state (`modes`, `worktree`, `todos`, `pendingInteractions`), turns, and follow `turn.start` / `turn.end` / `todos.updated` / `modes.updated` events.
   - `ctx.session.fillDraft(...)` / `sendPrompt(id, text)` / `steer(...)` / `cancel(...)` (`"session:write"`): hand work to the Agent and steer it.
 - **Lightweight Background LLM Tasks**: Use Layer 2 (`ctx.session.runPrompt`) from the 4-Layer Session & Agent Guide above.

@@ -13,6 +13,7 @@ export interface AgentStatusUpdatedPayload {
   towerMode?: boolean;
   towerExitReason?: TowerExitReason;
   pluginDevMode?: boolean;
+  pluginModes?: readonly string[];
   planMode?: boolean;
   model?: string;
   thinkingEffort?: string;
@@ -92,6 +93,7 @@ export interface AgentStatusUpdatedEvent {
   readonly towerMode?: boolean;
   readonly towerExitReason?: TowerExitReason;
   readonly pluginDevMode?: boolean;
+  readonly pluginModes?: readonly string[];
   readonly permission?: PermissionMode;
   readonly usage?: UsageStatus;
   readonly phase?: AgentPhase;

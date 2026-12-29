@@ -806,6 +806,7 @@ export function toAppAgentState(state: WireAgentState): AppAgentState {
     swarmMode: state.swarm_mode,
     towerMode: state.tower_mode,
     ...(state.plugin_dev_mode !== undefined ? { pluginDevMode: state.plugin_dev_mode } : {}),
+    ...(state.plugin_modes !== undefined ? { pluginModes: [...state.plugin_modes] } : {}),
     profileRevision: state.profile_revision,
   };
 }
@@ -964,6 +965,18 @@ export function toAppPluginUiManifest(
             title: m.title,
             url: m.url,
             ...(m.page !== undefined ? { page: m.page } : {}),
+          })),
+        }
+      : {}),
+    ...(wire.modes !== undefined
+      ? {
+          modes: wire.modes.map((m) => ({
+            id: m.id,
+            title: m.title,
+            ...(m.description !== undefined ? { description: m.description } : {}),
+            ...(m.icon !== undefined ? { icon: m.icon } : {}),
+            ...(m.slash_command !== undefined ? { slashCommand: m.slash_command } : {}),
+            ...(m.tools !== undefined ? { tools: [...m.tools] } : {}),
           })),
         }
       : {}),

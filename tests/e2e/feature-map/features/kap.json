@@ -129,7 +129,7 @@
     {"id": "K129", "feature": "等待会话空闲或出现待处理交互", "surfaces": ["kap"], "risk": "P1", "sources": ["kap:POST /api/v1/sessions/{session_id}:wait"], "tests": ["packages/kap-server/test/sessions.test.ts"]},
     {"id": "K130", "feature": "在指定项目创建新会话", "surfaces": ["kap"], "risk": "P0", "sources": ["kap:POST /api/v1/sessions"], "tests": ["packages/kap-server/test/sessions.test.ts"]},
     {"id": "K131", "feature": "批量归档会话", "surfaces": ["kap"], "risk": "P2", "sources": ["kap:POST /api/v1/sessions:archive"], "tests": ["packages/kap-server/test/sessionList.test.ts"]},
-    {"id": "K132", "feature": "将其他客户端的会话导入当前客户端的可见范围", "surfaces": ["kap"], "risk": "P1", "sources": ["kap:POST /api/v1/sessions:import"], "tests": ["tests/scenarios/sessionVisibility.test.ts"]},
+    {"id": "K132", "feature": "将其他客户端或后台隐藏会话导入目标客户端的可见范围", "surfaces": ["kap"], "risk": "P1", "sources": ["kap:POST /api/v1/sessions:import", "kap:POST /api/v1/sessions/{session_id}:import"], "tests": ["tests/scenarios/sessionVisibility.test.ts"]},
     {"id": "K133", "feature": "批量恢复已归档会话", "surfaces": ["kap"], "risk": "P2", "sources": ["kap:POST /api/v1/sessions:restore"], "tests": ["packages/kap-server/test/sessionList.test.ts"]},
     {"id": "K134", "feature": "在允许时关闭本地服务", "surfaces": ["kap"], "risk": "P2", "sources": ["kap:POST /api/v1/shutdown"], "tests": ["packages/kap-server/test/securityExposure.test.ts"]},
     {"id": "K135", "feature": "导入旧界面偏好并合并已有共享设置", "surfaces": ["kap"], "risk": "P1", "sources": ["kap:POST /api/v1/ui-preferences{action}"], "tests": ["tests/scenarios/ui-preferences.test.ts"]},

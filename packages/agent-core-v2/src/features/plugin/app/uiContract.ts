@@ -379,6 +379,23 @@ export const PluginContributedSessionCardSchema = z.object({
 });
 export type PluginContributedSessionCard = z.infer<typeof PluginContributedSessionCardSchema>;
 
+const slashCommandNameSchema = z
+  .string()
+  .trim()
+  .transform((val) => (val.startsWith('/') ? val.slice(1).trim() : val))
+  .pipe(z.string().min(1).max(64).regex(/^[A-Za-z0-9_.:-]+$/));
+
+export const PluginContributedModeSchema = z.object({
+  id: contributionIdSchema,
+  title: z.string().trim().min(1),
+  description: z.string().trim().min(1).optional(),
+  icon: z.string().trim().min(1).optional(),
+  slashCommand: slashCommandNameSchema.optional(),
+  tools: z.array(z.string().trim().min(1)).optional(),
+  systemReminder: z.string().trim().min(1).optional(),
+});
+export type PluginContributedMode = z.infer<typeof PluginContributedModeSchema>;
+
 export function isValidPluginMarketplaceUrl(raw: string): boolean {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return false;
   if (/[\s\x00-\x1f\x7f\\]/.test(raw)) return false;
@@ -429,6 +446,7 @@ export interface PluginUiManifest {
   readonly panels?: readonly PluginContributedPanel[];
   readonly sessionCards?: readonly PluginContributedSessionCard[];
   readonly marketplaces?: readonly PluginContributedMarketplace[];
+  readonly modes?: readonly PluginContributedMode[];
   readonly permissions?: PluginUiPermissions;
   readonly settings?: readonly PluginUiSetting[];
   readonly trustLevel?: PluginTrustLevel;

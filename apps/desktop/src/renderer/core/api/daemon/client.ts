@@ -620,6 +620,7 @@ export class DaemonKimiWebApi implements KimiWebApi {
       activity: input?.activities,
       workspace_id: input?.workspaceIds ?? input?.workspaceId,
       archived: input?.archived === undefined ? undefined : String(input.archived),
+      visibility: input?.visibility,
       has_prompt: input?.hasPrompt,
       updated_after: input?.updatedAfter,
       updated_before: input?.updatedBefore,
@@ -706,6 +707,7 @@ export class DaemonKimiWebApi implements KimiWebApi {
     workspaceId?: string;
     planMode?: boolean;
     hidden?: boolean;
+    visibility?: AppVisibilityClientKind[];
     tools?: 'none' | 'default';
     worktree?: AppWorktreeSetupRequest;
     agentProfileId?: string;
@@ -719,6 +721,7 @@ export class DaemonKimiWebApi implements KimiWebApi {
     if (input.workspaceId !== undefined) body['workspace_id'] = input.workspaceId;
     if (input.title !== undefined) body['title'] = input.title;
     if (input.hidden !== undefined) body['hidden'] = input.hidden;
+    if (input.visibility !== undefined) body['visibility'] = input.visibility;
     if (input.worktree !== undefined) body['worktree'] = toWireWorktreeSetupRequest(input.worktree);
     const agentConfig: Record<string, unknown> = {};
     if (input.model !== undefined) agentConfig['model'] = input.model;
@@ -785,6 +788,7 @@ export class DaemonKimiWebApi implements KimiWebApi {
     if (input.towerMode !== undefined) agentConfig['tower_mode'] = input.towerMode;
     if (input.towerBase !== undefined) agentConfig['tower_base'] = input.towerBase;
     if (input.pluginDevMode !== undefined) agentConfig['plugin_dev_mode'] = input.pluginDevMode;
+    if (input.pluginModes !== undefined) agentConfig['plugin_modes'] = [...input.pluginModes];
     if (input.goalObjective !== undefined) agentConfig['goal_objective'] = input.goalObjective;
     if (input.goalControl !== undefined) agentConfig['goal_control'] = input.goalControl;
     if (input.thinking !== undefined) agentConfig['thinking'] = input.thinking;
@@ -995,6 +999,15 @@ export class DaemonKimiWebApi implements KimiWebApi {
       })),
       nextCursor: data.next_cursor,
     };
+  }
+
+  async importSession(sessionId: string, target?: AppVisibilityClientKind): Promise<AppSession> {
+    return toAppSession(
+      await this.http.post<WireSession>(
+        `/sessions/${encodeURIComponent(sessionId)}:import`,
+        target === undefined ? {} : { target },
+      ),
+    );
   }
 
   async importSessions(ids: string[], target: AppVisibilityClientKind): Promise<BatchSessionResponse> {

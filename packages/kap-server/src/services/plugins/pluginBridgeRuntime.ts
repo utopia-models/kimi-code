@@ -1925,6 +1925,15 @@ export function createKimiBridge(port, initialEnv = {}, rootContainer = null) {
         }
         return rpc('session.respondQuestion', { ...input });
       },
+      setMode(modeIdOrOpts, maybeActive) {
+        if (typeof modeIdOrOpts === 'object' && modeIdOrOpts !== null) {
+          return rpc('session.setMode', { ...modeIdOrOpts });
+        }
+        return rpc('session.setMode', {
+          modeId: typeof modeIdOrOpts === 'string' ? modeIdOrOpts : String(modeIdOrOpts ?? ''),
+          active: Boolean(maybeActive),
+        });
+      },
     },
     workspace: {
       getCurrent() {
@@ -1946,13 +1955,39 @@ export function createKimiBridge(port, initialEnv = {}, rootContainer = null) {
         const [p, rOpts] = splitRpcTimeout(input);
         return rpc('workspace.createSession', p, rOpts);
       },
-      openSession(input) {
+      openSession(input, maybeOpts) {
         const sessionId = typeof input === 'string' ? input : input?.sessionId;
-        return rpc('workspace.activateSession', { sessionId }).then(() => undefined);
+        const opts = typeof input === 'object' && input !== null ? input : (maybeOpts || {});
+        return rpc('workspace.activateSession', {
+          sessionId,
+          ...(typeof opts?.preview === 'boolean' ? { preview: opts.preview } : {}),
+          ...(typeof opts?.promote === 'boolean' ? { promote: opts.promote } : {}),
+        }).then(() => undefined);
       },
-      activateSession(input) {
+      activateSession(input, maybeOpts) {
         const sessionId = typeof input === 'string' ? input : input?.sessionId;
-        return rpc('workspace.activateSession', { sessionId }).then(() => undefined);
+        const opts = typeof input === 'object' && input !== null ? input : (maybeOpts || {});
+        return rpc('workspace.activateSession', {
+          sessionId,
+          ...(typeof opts?.preview === 'boolean' ? { preview: opts.preview } : {}),
+          ...(typeof opts?.promote === 'boolean' ? { promote: opts.promote } : {}),
+        }).then(() => undefined);
+      },
+      promoteSession(input, maybeOpts) {
+        const sessionId = typeof input === 'string' ? input : input?.sessionId;
+        const opts = typeof input === 'object' && input !== null ? input : (maybeOpts || {});
+        return rpc('workspace.promoteSession', {
+          sessionId,
+          ...(typeof opts?.activate === 'boolean' ? { activate: opts.activate } : {}),
+        });
+      },
+      importSession(input, maybeOpts) {
+        const sessionId = typeof input === 'string' ? input : input?.sessionId;
+        const opts = typeof input === 'object' && input !== null ? input : (maybeOpts || {});
+        return rpc('workspace.promoteSession', {
+          sessionId,
+          ...(typeof opts?.activate === 'boolean' ? { activate: opts.activate } : {}),
+        });
       },
       removeMergedWorktree(input, maybeOpts) {
         const sessionId = typeof input === 'string' ? input : input?.sessionId;

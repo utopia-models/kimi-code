@@ -178,6 +178,13 @@
             "plugin_dev_mode": {
               "type": "boolean"
             },
+            "plugin_modes": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
             "profile_revision": {
               "maximum": 9007199254740991,
               "minimum": 0,

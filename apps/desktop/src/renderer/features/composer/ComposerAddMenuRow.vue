@@ -1,13 +1,27 @@
 <script lang="ts">
 import type { IconName } from '../../ui/icons/icons';
 
-export type AddMenuItemId = 'files' | 'screenshot' | 'slash' | 'mention' | 'goal' | 'plan' | 'swarm' | 'tower' | 'plugin-dev';
+export type AddMenuItemId =
+  | 'files'
+  | 'screenshot'
+  | 'slash'
+  | 'mention'
+  | 'goal'
+  | 'plan'
+  | 'swarm'
+  | 'tower'
+  | 'plugin-dev'
+  | `plugin-mode:${string}`;
 
 export interface AddMenuItem {
   id: AddMenuItemId;
   icon: IconName;
-  nameKey: string;
+  iconDataUri?: string;
+  nameKey?: string;
+  nameText?: string;
   descKey?: string;
+  descText?: string;
+  active?: boolean;
 }
 </script>
 
@@ -39,9 +53,13 @@ const { t } = useI18n();
       @mousedown="keepFocus && $event.preventDefault()"
       @click="pick()"
     >
-      <span class="am-icon"><Icon :name="item.icon" size="sm" /></span>
-      <span class="am-name">{{ t(item.nameKey) }}</span>
-      <span v-if="item.descKey" class="am-desc">{{ t(item.descKey) }}</span>
+      <span class="am-icon">
+        <img v-if="item.iconDataUri" :src="item.iconDataUri" alt="" class="am-icon-img" />
+        <Icon v-else :name="item.icon" size="sm" />
+      </span>
+      <span class="am-name">{{ item.nameText ?? (item.nameKey ? t(item.nameKey) : '') }}</span>
+      <span v-if="item.descText || item.descKey" class="am-desc">{{ item.descText ?? (item.descKey ? t(item.descKey) : '') }}</span>
+      <span v-if="item.active" class="am-check"><Icon name="check" size="sm" /></span>
     </button>
     <ComposerScreenshotShortcut
       v-if="item.id === 'screenshot' && canConfigureShortcut"
@@ -96,6 +114,19 @@ const { t } = useI18n();
   justify-content: center;
   color: var(--color-text-muted);
   transition: color var(--duration-base) var(--ease-out);
+}
+.am-icon-img {
+  width: var(--p-ic-sm);
+  height: var(--p-ic-sm);
+  object-fit: contain;
+  display: block;
+}
+.am-check {
+  flex: none;
+  margin-left: auto;
+  color: var(--color-accent);
+  display: inline-flex;
+  align-items: center;
 }
 .am-name {
   flex: none;

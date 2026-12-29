@@ -27,6 +27,7 @@ import {
   normalizeUiPermissions,
   PluginApiVersionSchema,
   PluginContributedMarketplaceSchema,
+  PluginContributedModeSchema,
   PluginContributedPageSchema,
   PluginContributedPanelSchema,
   PluginContributedSessionCardSchema,
@@ -35,6 +36,7 @@ import {
   PluginTrustLevelSchema,
   PluginUiSettingsArraySchema,
   type PluginContributedMarketplace,
+  type PluginContributedMode,
   type PluginContributedPage,
   type PluginContributedPanel,
   type PluginContributedSessionCard,
@@ -117,6 +119,7 @@ const PluginManifestFileBaseSchema = z.object({
   panels: z.array(PluginContributedPanelSchema).optional(),
   sessionCards: z.array(PluginContributedSessionCardSchema).optional(),
   marketplaces: z.array(PluginContributedMarketplaceSchema).optional(),
+  modes: z.array(PluginContributedModeSchema).optional(),
   settings: PluginUiSettingsArraySchema.optional(),
   permissions: PluginPermissionsSchema.optional(),
   skills: relativePathListSchema.optional(),
@@ -177,6 +180,7 @@ const TOP_LEVEL_UI_KEYS = [
   'panels',
   'sessionCards',
   'marketplaces',
+  'modes',
   'settings',
   'permissions',
 ] as const;
@@ -366,6 +370,7 @@ export async function parseManifest(pluginRoot: string): Promise<ParsedManifestR
         )
       : undefined;
   const icon = topLevelIcon ?? interfaceIconUrl;
+  const parsedModes = await readModesField(pluginRoot, raw['modes'], icon, diagnostics);
   const ui = await readExtensionManifest({
     pluginRoot,
     raw,
@@ -373,6 +378,8 @@ export async function parseManifest(pluginRoot: string): Promise<ParsedManifestR
     displayName,
     icon,
     trustLevel,
+    uiModes: parsedModes.ok ? parsedModes.uiModes : undefined,
+    modesInvalid: !parsedModes.ok,
     diagnostics,
   });
   const mergedInterface =
@@ -414,6 +421,9 @@ export async function parseManifest(pluginRoot: string): Promise<ParsedManifestR
     pages: ui?.pages,
     panels: ui?.panels,
     sessionCards: ui?.sessionCards,
+    ...(parsedModes.ok && parsedModes.resolvedModes !== undefined
+      ? { modes: parsedModes.resolvedModes }
+      : {}),
     settings: ui?.settings,
     permissions: ui?.permissions,
     trustLevel,
@@ -425,7 +435,7 @@ export async function parseManifest(pluginRoot: string): Promise<ParsedManifestR
     pluginRoot,
     localesRef,
     diagnostics,
-    manifest.ui !== undefined || localesRef?.field === 'locales',
+    manifest.ui !== undefined || manifest.modes !== undefined || localesRef?.field === 'locales',
   );
   return { manifest, interfaceLocales, manifestKind, manifestPath, shadowedManifestPath, diagnostics };
 }
@@ -687,6 +697,171 @@ function validateUniqueIds(
   return true;
 }
 
+async function readModeSystemReminder(
+  pluginRoot: string,
+  rawReminder: string | undefined,
+  field: string,
+  diagnostics: PluginDiagnostic[],
+): Promise<{ readonly ok: true; readonly value: string | undefined } | { readonly ok: false }> {
+  if (rawReminder === undefined) return { ok: true, value: undefined };
+  const trimmed = rawReminder.trim();
+  if (trimmed.length === 0) return { ok: true, value: undefined };
+
+  const looksLikePath =
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    trimmed.startsWith('..\\') ||
+    path.isAbsolute(trimmed) ||
+    (!trimmed.includes('\n') && /\.(?:md|txt)$/i.test(trimmed));
+
+  if (looksLikePath) {
+    if (
+      trimmed.startsWith('../') ||
+      trimmed.startsWith('..\\') ||
+      path.isAbsolute(trimmed) ||
+      /[\0?#]/.test(trimmed) ||
+      trimmed.split(/[\\/]+/).includes('..')
+    ) {
+      diagnostics.push({
+        severity: 'error',
+        message: `"${field}" path resolves outside the plugin (${trimmed})`,
+      });
+      return { ok: false };
+    }
+    const relativePath = trimmed.startsWith('./') ? trimmed : `./${trimmed}`;
+    const ext = path.extname(relativePath).toLowerCase();
+    if (ext !== '.md' && ext !== '.txt') {
+      diagnostics.push({
+        severity: 'error',
+        message: `"${field}" file must have a .md or .txt extension (${trimmed})`,
+      });
+      return { ok: false };
+    }
+    const verified = await resolveVerifiedPluginFile({
+      pluginRoot,
+      field,
+      relativePath,
+      displayValue: trimmed,
+      diagnostics,
+      severity: 'error',
+    });
+    if (verified === undefined) return { ok: false };
+    const resolvedExt = path.extname(verified.targetReal).toLowerCase();
+    if (resolvedExt !== '.md' && resolvedExt !== '.txt') {
+      diagnostics.push({
+        severity: 'error',
+        message: `"${field}" resolved target must be a .md or .txt file (${trimmed})`,
+      });
+      return { ok: false };
+    }
+    if (verified.fileStat.size > PLUGIN_SYSTEM_PROMPT_MAX_BYTES) {
+      diagnostics.push({
+        severity: 'error',
+        message: `"${field}" is ${verified.fileStat.size} bytes, exceeding the ${PLUGIN_SYSTEM_PROMPT_MAX_BYTES / 1024} KB limit (${trimmed})`,
+      });
+      return { ok: false };
+    }
+    try {
+      const content = (await readFile(verified.targetReal, 'utf8')).replace(/^\uFEFF/, '').trim();
+      return { ok: true, value: content.length > 0 ? content : undefined };
+    } catch (error) {
+      diagnostics.push({
+        severity: 'error',
+        message: `Failed to read "${field}" (${trimmed}): ${(error as Error).message}`,
+      });
+      return { ok: false };
+    }
+  }
+
+  const inlineBytes = Buffer.byteLength(trimmed, 'utf8');
+  if (inlineBytes > PLUGIN_SYSTEM_PROMPT_MAX_BYTES) {
+    diagnostics.push({
+      severity: 'error',
+      message: `"${field}" is ${inlineBytes} bytes, exceeding the ${PLUGIN_SYSTEM_PROMPT_MAX_BYTES / 1024} KB limit`,
+    });
+    return { ok: false };
+  }
+  return { ok: true, value: trimmed };
+}
+
+async function readModesField(
+  pluginRoot: string,
+  rawModes: unknown,
+  fallbackIcon: string | undefined,
+  diagnostics: PluginDiagnostic[],
+): Promise<
+  | {
+      readonly ok: true;
+      readonly resolvedModes: readonly PluginContributedMode[] | undefined;
+      readonly uiModes: readonly PluginContributedMode[] | undefined;
+    }
+  | { readonly ok: false }
+> {
+  if (rawModes === undefined) {
+    return { ok: true, resolvedModes: undefined, uiModes: undefined };
+  }
+  const parsed = z.array(PluginContributedModeSchema).safeParse(rawModes);
+  if (!parsed.success) {
+    diagnostics.push({
+      severity: 'error',
+      message: `Invalid "modes": ${parsed.error.issues.map((i) => `${i.path.join('.') || 'modes'}: ${i.message}`).join('; ')}`,
+    });
+    return { ok: false };
+  }
+  if (!validateUniqueIds('modes', parsed.data, diagnostics)) {
+    return { ok: false };
+  }
+  const seenSlashCommands = new Set<string>();
+  for (const mode of parsed.data) {
+    if (mode.slashCommand === undefined) continue;
+    const key = mode.slashCommand.toLowerCase();
+    if (seenSlashCommands.has(key)) {
+      diagnostics.push({
+        severity: 'error',
+        message: `Duplicate "modes" slashCommand "${mode.slashCommand}"`,
+      });
+      return { ok: false };
+    }
+    seenSlashCommands.add(key);
+  }
+
+  const resolvedModes: PluginContributedMode[] = [];
+  const uiModes: PluginContributedMode[] = [];
+  for (const [index, mode] of parsed.data.entries()) {
+    const resolvedIcon =
+      mode.icon !== undefined
+        ? await readIconField(pluginRoot, mode.icon, diagnostics, `modes[${index}].icon`)
+        : fallbackIcon;
+    const reminderRes = await readModeSystemReminder(
+      pluginRoot,
+      mode.systemReminder,
+      `modes[${index}].systemReminder`,
+      diagnostics,
+    );
+    if (!reminderRes.ok) {
+      return { ok: false };
+    }
+    const baseMode: PluginContributedMode = {
+      id: mode.id,
+      title: mode.title,
+      ...(mode.description !== undefined ? { description: mode.description } : {}),
+      ...(resolvedIcon !== undefined ? { icon: resolvedIcon } : {}),
+      ...(mode.slashCommand !== undefined ? { slashCommand: mode.slashCommand } : {}),
+      ...(mode.tools !== undefined ? { tools: [...new Set(mode.tools)] } : {}),
+    };
+    uiModes.push(baseMode);
+    resolvedModes.push({
+      ...baseMode,
+      ...(reminderRes.value !== undefined ? { systemReminder: reminderRes.value } : {}),
+    });
+  }
+  return {
+    ok: true,
+    resolvedModes: resolvedModes.length > 0 ? resolvedModes : undefined,
+    uiModes: uiModes.length > 0 ? uiModes : undefined,
+  };
+}
+
 async function readExtensionManifest(input: {
   readonly pluginRoot: string;
   readonly raw: Record<string, unknown>;
@@ -694,9 +869,12 @@ async function readExtensionManifest(input: {
   readonly displayName?: string;
   readonly icon?: string;
   readonly trustLevel: PluginTrustLevel;
+  readonly uiModes?: readonly PluginContributedMode[];
+  readonly modesInvalid?: boolean;
   readonly diagnostics: PluginDiagnostic[];
 }): Promise<PluginUiManifest | undefined> {
   const { pluginRoot, raw, diagnostics } = input;
+  if (input.modesInvalid) return undefined;
   const hasTopLevelExtension = TOP_LEVEL_UI_KEYS.some((key) => raw[key] !== undefined);
   if (!hasTopLevelExtension) {
     return undefined;
@@ -859,6 +1037,7 @@ async function readExtensionManifest(input: {
     ...(normalizedPanels !== undefined ? { panels: normalizedPanels } : {}),
     ...(cardsRes.value !== undefined ? { sessionCards: [...cardsRes.value] } : {}),
     ...(marketplacesRes.value !== undefined ? { marketplaces: [...marketplacesRes.value] } : {}),
+    ...(input.uiModes !== undefined ? { modes: [...input.uiModes] } : {}),
     ...(settingsRes.value !== undefined ? { settings: [...settingsRes.value] } : {}),
     ...(permissions !== undefined ? { permissions } : {}),
     trustLevel: input.trustLevel,
@@ -1563,9 +1742,41 @@ function readUiLocaleOverrides(raw: Record<string, unknown>): PluginUiLocaleOver
     panels: readTitleOverrides(raw['panels']),
     sessionCards: readTitleOverrides(raw['sessionCards']),
     marketplaces: readTitleOverrides(raw['marketplaces']),
+    modes: readModeLocaleOverrides(raw),
     settings: readSettingOverrides(raw['settings']),
   };
   return Object.values(out).some((value) => value !== undefined) ? out : undefined;
+}
+
+function readModeLocaleOverrides(
+  raw: Record<string, unknown>,
+): Readonly<Record<string, PluginUiSettingLocaleOverride>> | undefined {
+  const merged = new Map<string, { title?: string; description?: string }>();
+  const applyMap = (source: unknown): void => {
+    const parsed = readSettingOverrides(source);
+    if (parsed === undefined) return;
+    for (const [id, item] of Object.entries(parsed)) {
+      const current = merged.get(id) ?? {};
+      merged.set(id, {
+        title: item.title ?? current.title,
+        description: item.description ?? current.description,
+      });
+    }
+  };
+  if (isObject(raw['ui'])) applyMap(raw['ui']['modes']);
+  applyMap(raw['modes']);
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (trimmed.length === 0) continue;
+    const match = /^(?:ui\.)?modes\.([A-Za-z0-9_.:-]+)\.(title|description)$/.exec(key);
+    if (match === null) continue;
+    const modeId = match[1]!;
+    const field = match[2] as 'title' | 'description';
+    const current = merged.get(modeId) ?? {};
+    merged.set(modeId, { ...current, [field]: trimmed });
+  }
+  return merged.size === 0 ? undefined : Object.fromEntries(merged);
 }
 
 function readTitleOverrides(raw: unknown): Readonly<Record<string, string>> | undefined {

@@ -12,6 +12,7 @@ import {
   ISessionBtwService,
   ISessionContext,
   ISessionIndex,
+  ISessionIndexMirror,
   ISessionMetadata,
   ISessionPromptPredictionService,
   type SessionMeta,
@@ -19,6 +20,8 @@ import {
   IEventService,
   SessionCreated,
   ISessionManager,
+  importSingleSession,
+  initialVisibility,
   patchSessionMetadata,
   IHostFileSystem,
   IProjectService,
@@ -78,6 +81,7 @@ import {
   DEFAULT_SESSION_WAIT_TIMEOUT_MS,
   deleteSessionResponseSchema,
   forkSessionRequestSchema,
+  importSingleSessionRequestSchema,
   MAX_SESSION_WAIT_TIMEOUT_MS,
   predictPromptRequestSchema,
   predictPromptResponseSchema,
@@ -97,6 +101,8 @@ import {
   type SessionAction,
 } from '../protocol/rest-session';
 import { toWireLockHolder, toWireTakeoverResponse } from '../transport/sessionLockWire';
+import { visibilityClientKindSchema } from '../protocol/workspace';
+import { publishSessionUpdated } from '../services/worktrees/sessionUpdates';
 import {
   sessionSchema,
   type Session,
@@ -166,6 +172,8 @@ const sessionActionRequestSchema = z.preprocess(
     title: z.string().min(1).optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
     turn_index: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    visibility: z.array(visibilityClientKindSchema).optional(),
+    target: visibilityClientKindSchema.optional(),
     instruction: z.string().optional(),
     prompt_id: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).optional(),
     turn_id: z.string().min(1).optional(),
@@ -290,12 +298,12 @@ export function registerSessionsRoutes(
       try {
         const touched = workspaceId === undefined ? undefined : await registry.touch(workspaceId);
         const callerKind = requestClientKind(core, req);
-        const clientKind = body.hidden === true ? 'acp' : callerKind;
+        const visibility = body.visibility ?? (body.hidden === true ? [] : undefined);
         const planned =
           body.worktree === undefined
             ? undefined
             : await worktrees.planCreate(
-                touched ?? (await registry.resolveImplicit(workDir, callerKind)),
+                touched ?? (await registry.resolveImplicit(workDir, callerKind, visibility)),
                 body.worktree,
               );
         const clientCustom = customSessionMetadata(body.metadata);
@@ -318,7 +326,8 @@ export function registerSessionsRoutes(
           workDir,
           environmentId: LOCAL_ENVIRONMENT_ID,
           mainAgentBinding,
-          clientKind,
+          clientKind: callerKind,
+          ...(visibility !== undefined ? { visibility } : {}),
           prepare: async (session) => {
             if (Object.keys(custom).length > 0) {
               await session.accessor.get(ISessionMetadata).update({ custom });
@@ -662,6 +671,7 @@ type SessionActionCtx<TBody = unknown> = SessionActionExtra & {
 
 const sessionActions: ActionTable<SessionAction, SessionActionExtra> = {
   fork: { body: forkSessionRequestSchema, handle: forkSessionAction },
+  import: { body: importSingleSessionRequestSchema, handle: importSessionAction },
   compact: { body: compactSessionRequestSchema, handle: compactSessionAction },
   undo: { body: undoSessionRequestSchema, handle: undoSessionAction },
   cancel: { body: cancelSessionRequestSchema, handle: cancelSessionAction },
@@ -863,6 +873,7 @@ async function forkSessionAction(
       metadata: body.metadata,
       turnIndex: body.turn_index,
       clientKind: requestClientKind(core, req),
+      ...(body.visibility !== undefined ? { visibility: body.visibility } : {}),
     });
     const inherited = storedSessionWorktree(forked.custom);
     const meta =
@@ -888,6 +899,39 @@ async function forkSessionAction(
   } finally {
     lease.dispose();
   }
+}
+
+async function importSessionAction(
+  ctx: SessionActionCtx<z.infer<typeof importSingleSessionRequestSchema>>,
+): Promise<void> {
+  const { core, worktrees, req, reply, id, body } = ctx;
+  const targets =
+    body.target !== undefined
+      ? [body.target]
+      : (initialVisibility(requestClientKind(core, req)) ?? ['desktop', 'cli']);
+  const outcome = await importSingleSession(core.accessor, id, targets);
+  if (!outcome.ok) {
+    if (outcome.reason === 'not_found') {
+      throw new Error2(ErrorCodes.SESSION_NOT_FOUND, outcome.message);
+    }
+    throw new Error(outcome.message);
+  }
+  await core.accessor.get(ISessionIndexMirror).drain();
+  publishSessionUpdated(core, id);
+  const session = await readWireSession(core, worktrees, id);
+  if (session === undefined) {
+    throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${id} has no recoverable cwd`);
+  }
+  requestLog(req)?.info(
+    { session_id: id, action: 'import', visibility: session.visibility },
+    'session action completed',
+  );
+  reply.send(
+    okEnvelope(
+      { ...session, session_access: session.session_access ?? sessionAccessWire(core, id) },
+      req.id,
+    ),
+  );
 }
 
 async function compactSessionAction(

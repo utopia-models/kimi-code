@@ -7,7 +7,7 @@ import {
   foldDaemonTowerMode,
 } from '../../core/lib';
 import { agentStatesStore } from '../stores/agentStates';
-import { foldDaemonPluginDevMode, modeStore } from '../stores/mode';
+import { foldDaemonPluginDevMode, foldDaemonPluginModes, modeStore } from '../stores/mode';
 import { permissionsStore } from '../stores/permissions';
 import { promptStore } from '../stores/prompt';
 import { sessionRuntimeStore } from '../stores/sessionRuntime';
@@ -61,6 +61,10 @@ export function useMainAgentState() {
     if (state.pluginDevMode !== undefined) {
       foldDaemonPluginDevMode(modeStore(), sessionId, state.pluginDevMode);
       modeStore().savePluginDevModeToStorage();
+    }
+    if (state.pluginModes !== undefined) {
+      foldDaemonPluginModes(modeStore(), sessionId, state.pluginModes);
+      modeStore().savePluginModesToStorage();
     }
     if (sessionRuntimeStore().peekRuntime(sessionId)?.pendingModel === undefined) {
       const model = state.model ?? '';

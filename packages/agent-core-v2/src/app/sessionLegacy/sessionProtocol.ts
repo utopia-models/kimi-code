@@ -31,6 +31,7 @@ export interface SessionAgentConfig {
   tower_mode?: boolean;
   tower_base?: string;
   plugin_dev_mode?: boolean;
+  plugin_modes?: string[];
   goal_objective?: string;
   goal_control?: 'pause' | 'resume' | 'cancel' | 'edit';
 }
