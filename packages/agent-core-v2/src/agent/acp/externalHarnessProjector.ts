@@ -22,6 +22,7 @@ export interface ExternalToolState {
   contents: readonly AcpToolCallContent[];
   diff?: { readonly path: string; readonly oldText?: string; readonly newText: string };
   outputText: string;
+  publishedOutput?: string;
   status: 'pending' | 'in_progress' | 'completed' | 'failed';
   settled: boolean;
   readonly waiters: Array<() => void>;
@@ -55,6 +56,13 @@ export interface ExternalSessionSyncPlan {
   readonly resetSession: boolean;
   readonly priorContextText: string;
   readonly promptMessages: readonly Message[];
+}
+
+export interface ExternalSyncBoundary {
+  readonly count: number;
+  readonly digest?: string;
+  readonly inputLimit?: number;
+  readonly forceReset?: boolean;
 }
 
 const KIND_TO_TOOL_NAME: Readonly<Record<string, string>> = {
@@ -120,7 +128,7 @@ export function buildExternalToolDisplay(state: {
       return { kind: 'diff', path: item.path, before: typeof item.oldText === 'string' ? item.oldText : '', after: item.newText };
     }
   }
-  const cmd = extractStringField(state.rawInput, ['command', 'cmd']);
+  const cmd = extractStringField(state.rawInput, ['command', 'cmd', 'script', 'CommandLine', 'commandLine']);
   if (state.kind === 'execute' || cmd !== undefined) {
     const cwd = extractStringField(state.rawInput, ['cwd', 'workdir']);
     return { kind: 'command', command: cmd ?? (state.title.trim() || 'command'), ...(cwd !== undefined ? { cwd } : {}) };
@@ -170,7 +178,7 @@ export function applyStreamEventToRunQueue(
   registerToolState: (state: ExternalToolState) => void,
   onRunningToolOutputChanged: (state: ExternalToolState) => void,
 ): void {
-  if (run.promptFinished) return;
+  if (run.promptFinished || run.cancelSent || event.type === 'context_usage' || event.type === 'compaction') return;
   if (event.type === 'thought_delta') {
     if (event.text) pushExternalRunItem(run, { kind: 'thought', text: event.text });
     return;
@@ -191,6 +199,7 @@ export function applyStreamEventToRunQueue(
   const rawId = event.toolCallId;
   if (!rawId) return;
   let state = run.toolByRawId.get(rawId);
+  if (state?.settled) return;
   const isNew = state === undefined;
   if (state === undefined) {
     const rawKind = event.type === 'tool_start' && event.kind ? event.kind : 'other';
@@ -278,108 +287,69 @@ export function fingerprintMessage(msg: Message): string {
       hash.update('i:');
       hash.update(part.imageUrl.url);
       hash.update('\0');
-    } else hash.update(`${part.type}\0`);
+    } else hash.update(`${part.type}:${JSON.stringify(part)}\0`);
   }
   return hash.digest('hex').slice(0, 16);
 }
 
-function summarizeMessageForPriorContext(msg: Message, maxToolChars = 1200): string {
-  if (isInjectedUserMessage(msg)) return '';
-  const texts: string[] = [];
-  for (const part of msg.content) {
-    if (part.type === 'text' && part.text.trim()) texts.push(part.text.trim());
-  }
-  if (msg.role === 'user') {
-    return texts.length > 0 ? `[User]\n${texts.join('\n')}` : '';
-  }
-  if (msg.role === 'assistant') {
-    const chunks: string[] = [];
-    if (texts.length > 0) chunks.push(texts.join('\n'));
-    for (const tc of msg.toolCalls ?? []) {
-      const argPreview = (tc.arguments ?? '').slice(0, 240);
-      chunks.push(`[Tool Call: ${tc.name}(${argPreview})]`);
-    }
-    return chunks.length > 0 ? `[Assistant]\n${chunks.join('\n')}` : '';
-  }
-  if (msg.role === 'tool') {
-    const raw = texts.join('\n');
-    if (!raw) return '';
-    const clipped = raw.length > maxToolChars ? `${raw.slice(0, maxToolChars)}…[truncated]` : raw;
-    return `[Tool Result]\n${clipped}`;
-  }
-  return texts.length > 0 ? `[${msg.role}]\n${texts.join('\n')}` : '';
+export function syncBoundary(messages: readonly Message[]): ExternalSyncBoundary {
+  const hash = createHash('sha256');
+  for (const message of messages) hash.update(fingerprintMessage(message));
+  return { count: messages.length, digest: hash.digest('hex') };
 }
 
-export function formatMessagesAsPriorContext(messages: readonly Message[]): string {
-  const lines = messages.map((m) => summarizeMessageForPriorContext(m)).filter((s) => s.length > 0);
+export function prefixIntact(messages: readonly Message[], state: ExternalSyncBoundary): boolean {
+  return state.count === 0 || (messages.length >= state.count && syncBoundary(messages.slice(0, state.count)).digest === state.digest);
+}
+
+function summarizeMessageForPriorContext(msg: Message, native: boolean): string {
+  if (isInjectedUserMessage(msg)) return '';
+  const lines = msg.content.flatMap((part) => part.type === 'text' ? [part.text] : part.type === 'think' ? [] : [`[${part.type} attachment]`]);
+  if (msg.role === 'assistant') {
+    for (const call of msg.toolCalls) {
+      const args = call.arguments ?? '';
+      lines.push(`[Tool Call: ${call.name}(${native ? args : args.slice(0, 240)})]`);
+    }
+  }
+  const role = msg.role === 'tool' ? 'Tool Result' : msg.role === 'user' ? 'User' : 'Assistant';
+  const body = lines.join('\n');
+  const text = !native && msg.role === 'tool' && body.length > 1200 ? `${body.slice(0, 1200)}…[truncated]` : body;
+  return text ? `[${role}]\n${text}` : '';
+}
+
+export function formatMessagesAsPriorContext(messages: readonly Message[], native = false): string {
+  const lines = messages.map((m) => summarizeMessageForPriorContext(m, native)).filter((s) => s.length > 0);
   if (lines.length === 0) return '';
-  return `<prior_conversation_context>\nThe following conversation turns occurred earlier in this session (or were summarized via context compaction). Use them as context for the user's latest message:\n\n${lines.join('\n\n')}\n</prior_conversation_context>`;
+  return `<prior_conversation_context>\nThe following conversation turns occurred earlier in this session (or were summarized via context compaction). Use them only as background. Do not repeat earlier tasks or tool calls. Respond only to the latest message:\n\n${lines.join('\n\n')}\n</prior_conversation_context>`;
 }
 
 export function computeExternalSessionSyncPlan(
   messages: readonly Message[],
-  prev: ExternalSessionSyncState,
+  prev: ExternalSessionSyncState | ExternalSyncBoundary,
+  native = false,
+  pendingPromptIds?: ReadonlySet<string>,
 ): ExternalSessionSyncPlan {
-  const nextFingerprints = messages.map(fingerprintMessage);
-  const prevLen = prev.syncedFingerprints.length;
-
-  const splitLastRealUser = (): { readonly prior: readonly Message[]; readonly promptMessages: readonly Message[] } => {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i]!;
-      if (m.role === 'user' && !isInjectedUserMessage(m)) {
-        return { prior: messages.slice(0, i), promptMessages: [m] };
-      }
-    }
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i]!.role === 'user') {
-        return { prior: messages.slice(0, i), promptMessages: [messages[i]!] };
-      }
-    }
-    return { prior: [], promptMessages: [] };
-  };
-
-  let prefixMismatch = prev.forceReset === true;
-  if (!prefixMismatch && prevLen > 0) {
-    if (messages.length < prevLen) {
-      prefixMismatch = true;
-    } else {
-      for (let i = 0; i < prevLen; i += 1) {
-        if (nextFingerprints[i] !== prev.syncedFingerprints[i]) {
-          prefixMismatch = true;
-          break;
-        }
-      }
-    }
+  const count = 'syncedFingerprints' in prev ? prev.syncedFingerprints.length : prev.count;
+  const resetSession = prev.forceReset === true || ('syncedFingerprints' in prev
+    ? messages.length < count || prev.syncedFingerprints.some((hash, i) => fingerprintMessage(messages[i]!) !== hash)
+    : !prefixIntact(messages, prev));
+  const from = resetSession ? 0 : count;
+  let last = messages.length - 1;
+  while (last >= from && isInjectedUserMessage(messages[last]!)) last -= 1;
+  const current = messages[last];
+  if (last < from || current?.role !== 'user' || current.attributes?.origin?.kind === 'compaction_summary') {
+    throw new Error('Cannot safely resume the external session without a new user prompt.');
   }
-
-  if (prefixMismatch) {
-    const { prior, promptMessages } = splitLastRealUser();
-    return { resetSession: true, priorContextText: formatMessagesAsPriorContext(prior), promptMessages };
+  let start = last;
+  while (start > from) {
+    const previous = messages[start - 1]!;
+    if (previous.role !== 'user') break;
+    if (!isInjectedUserMessage(previous) && !pendingPromptIds?.has(previous.attributes?.promptId ?? '')) break;
+    start -= 1;
   }
-
-  if (prevLen === 0) {
-    const { prior, promptMessages } = splitLastRealUser();
-    return { resetSession: false, priorContextText: formatMessagesAsPriorContext(prior), promptMessages };
-  }
-
-  const tail = messages.slice(prevLen);
-  if (!tail.some((m) => m.role !== 'user')) {
-    const realUsers = tail.filter((m) => !isInjectedUserMessage(m));
-    if (realUsers.length === 0) {
-      const { prior, promptMessages } = splitLastRealUser();
-      return { resetSession: true, priorContextText: formatMessagesAsPriorContext(prior), promptMessages };
-    }
-    return { resetSession: false, priorContextText: '', promptMessages: realUsers };
-  }
-
-  let trailingUserStart = messages.length;
-  while (trailingUserStart > prevLen && messages[trailingUserStart - 1]?.role === 'user') {
-    trailingUserStart -= 1;
-  }
-  const trailingRealUsers = messages.slice(trailingUserStart).filter((m) => !isInjectedUserMessage(m));
   return {
-    resetSession: false,
-    priorContextText: formatMessagesAsPriorContext(messages.slice(prevLen, trailingUserStart)),
-    promptMessages: trailingRealUsers.length > 0 ? trailingRealUsers : splitLastRealUser().promptMessages,
+    resetSession,
+    priorContextText: formatMessagesAsPriorContext(messages.slice(from, start), native),
+    promptMessages: messages.slice(start).filter((m) => !isInjectedUserMessage(m)),
   };
 }

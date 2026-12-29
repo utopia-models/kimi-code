@@ -50,6 +50,7 @@ function createConversationStatus() {
       modelId: matched?.id ?? rawModel,
       ctxUsed: activeSession?.usage.contextTokens ?? 0,
       ctxMax: activeSession?.usage.contextLimit ?? 0,
+      nativeContext: matched?.capabilities?.includes('native_context'),
       permission: activePermission.value,
       branch,
       cwd: activeSession?.cwd ?? '',

@@ -26,6 +26,8 @@ export interface Model {
   readonly acpTransport?: AcpProviderTransportConfig;
   readonly backendTransport?: BackendProviderTransportConfig;
   readonly ownerPluginId?: string;
+  readonly nativeContext?: boolean;
+  readonly nativeCompact?: boolean;
 }
 
 export interface ModelCatalogItem {

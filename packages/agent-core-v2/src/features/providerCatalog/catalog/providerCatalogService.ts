@@ -411,6 +411,7 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
       transport: structuredClone(registration.transport),
       models: registration.models.map((item) => structuredClone(item)),
     };
+    if (existing && !deepEqual(existing.transport, normalized.transport)) this.synced.delete(id);
     this.runtimeProviders.set(id, normalized);
     this.knownDynamicProviders.add(id);
     this.invalidate([id]);
@@ -910,6 +911,8 @@ export class ProviderCatalogService extends Disposable implements IProviderCatal
           ? { acpTransport: runtimeProvider.transport }
           : { backendTransport: runtimeProvider.transport }),
         ownerPluginId: runtimeProvider.ownerPluginId,
+        nativeContext: declared.has('native_context'),
+        nativeCompact: runtimeProvider.transport.kind === 'backend' && declared.has('native_compact'),
       };
     }
 

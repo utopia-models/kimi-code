@@ -813,6 +813,8 @@ export const PLUGIN_PROVIDER_CAPABILITIES = [
   'always_thinking',
   'image_in',
   'video_in',
+  'native_context',
+  'native_compact',
 ] as const;
 
 export type PluginProviderCapability = (typeof PLUGIN_PROVIDER_CAPABILITIES)[number];
@@ -857,7 +859,7 @@ export interface RegisterPluginProviderInput {
     name?: string;
     wireModel?: string;
     maxContextSize?: number;
-    capabilities?: Array<'thinking' | 'always_thinking' | 'image_in' | 'video_in'>;
+    capabilities?: PluginProviderCapability[];
     supportEfforts?: Array<'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>;
     defaultEffort?: 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
     effortWireModels?: Partial<Record<'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max', string>>;

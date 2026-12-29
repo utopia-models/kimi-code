@@ -3197,7 +3197,7 @@ POST /api/v1/plugins/{plugin_id}/providers param path:plugin_id: string minLengt
 POST /api/v1/plugins/{plugin_id}/providers request.id: string minLength=1
 POST /api/v1/plugins/{plugin_id}/providers request.models: array minItems=1
 POST /api/v1/plugins/{plugin_id}/providers request.models[].capabilities: array optional
-POST /api/v1/plugins/{plugin_id}/providers request.models[].capabilities[]: enum "always_thinking"|"image_in"|"thinking"|"video_in"
+POST /api/v1/plugins/{plugin_id}/providers request.models[].capabilities[]: enum "always_thinking"|"image_in"|"native_compact"|"native_context"|"thinking"|"video_in"
 POST /api/v1/plugins/{plugin_id}/providers request.models[].default_effort: enum "high"|"low"|"max"|"medium"|"off"|"xhigh" optional
 POST /api/v1/plugins/{plugin_id}/providers request.models[].effort_wire_models: object optional
 POST /api/v1/plugins/{plugin_id}/providers request.models[].effort_wire_models{*}: string minLength=1 optional

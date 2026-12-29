@@ -1071,6 +1071,42 @@ describe('Plugin dynamic providers (ctx.providers.register) and built-in AcpTurn
     expect(['cancelled', 'interrupted']).toContain(turnsAfterCancel.data.turns.at(-1)?.outcome);
   });
 
+  it('registers native context models through the plugin API and compacts the same backend session', async () => {
+    const id = 'example-native';
+    const traceFile = path.join(fixturesDir, 'native.jsonl');
+    const source = await writePluginDir(fixturesDir, id, {
+      id, name: 'Example native', version: '1.0.0', apiVersion: 1, main: './dist/index.js',
+      backend: './backend/index.mjs', permissions: { kap: ['providers:register'] },
+    }, 'export async function activate() {}\n', {
+      'backend/index.mjs': `import { appendFileSync } from 'node:fs';
+export async function chat({ operation, externalSessionId, params }, ctx, control) {
+  appendFileSync(params.traceFile, JSON.stringify({ operation, externalSessionId }) + '\\n');
+  control.emit({ type: 'context_usage', usedTokens: 50, maxTokens: 8192 });
+  return operation === 'compact' ? { compacted: true } : { text: 'ready', externalSessionId: 'remote' };
+}`,
+    });
+    expect((await apiJson('POST', '/api/v1/plugins', { source, grant_permissions: true, trust_local_process: true })).code).toBe(0);
+    const registered = await apiJson('POST', `/api/v1/plugins/${id}/providers`, {
+      id, name: 'Example provider', transport: { kind: 'backend', method: 'chat', params: { traceFile } },
+      models: [{ id: 'chat', capabilities: ['native_context', 'native_compact'] }],
+    });
+    expect(registered.code).toBe(0);
+    const created = await apiJson<{ id: string }>('POST', '/api/v1/sessions', {
+      workspace_root: workspaceDir, agent_config: { model: `${id}/chat` },
+    });
+    expect(created.code).toBe(0);
+    const session = created.data.id;
+    expect((await apiJson('POST', `/api/v1/sessions/${session}/prompts`, {
+      prompt_id: 'native-turn', content: [{ type: 'text', text: 'Review the plan' }],
+    })).code).toBe(0);
+    await waitSessionIdle(session);
+    expect((await apiJson('POST', `/api/v1/sessions/${session}:compact`, {})).code).toBe(0);
+    await waitSessionIdle(session);
+    expect((await readFile(traceFile, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+      { operation: 'turn' }, { operation: 'compact', externalSessionId: 'remote' },
+    ]);
+  });
+
   it('streams turns via transport.kind === "backend" with approval/question bridge, cross-model priorContextText, :undo fingerprint reset, and isolated compaction', async () => {
     const firstTurnPlan = computeExternalSessionSyncPlan([
       { role: 'user', content: [{ type: 'text', text: 'base-turn' }] },

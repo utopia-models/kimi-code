@@ -1624,7 +1624,7 @@ export type AppPluginPermissionScope =
   | 'plugins:manage';
 
 export type AppPluginProviderEffort = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type AppPluginProviderCapability = 'thinking' | 'always_thinking' | 'image_in' | 'video_in';
+export type AppPluginProviderCapability = 'thinking' | 'always_thinking' | 'image_in' | 'video_in' | 'native_context' | 'native_compact';
 export type AppPluginProviderHttpProtocol = 'openai' | 'openai_responses' | 'anthropic' | 'google-genai';
 
 export interface AppPluginProviderAcpTransport {

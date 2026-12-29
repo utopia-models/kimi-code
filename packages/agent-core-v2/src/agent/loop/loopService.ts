@@ -514,6 +514,13 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
     return this.acpTurnRunnerRef?.current;
   }
 
+  get nativeContext(): IAgentLoopService['nativeContext'] {
+    const alias = this.getModel();
+    if (!alias || !this.providerCatalog.isRuntimeModel(alias)) return undefined;
+    const model = this.providerCatalog.get(alias);
+    return model.nativeContext ? this.acpTurnRunner?.nativeContext?.(model, this.getEffectiveThinkingLevel()) : undefined;
+  }
+
   private bindRequester(config: RequestConfigSnapshot): InitializedLlmRequester {
     const resolved = config.resolved;
     const model = this.providerCatalog.get(resolved.modelAlias);

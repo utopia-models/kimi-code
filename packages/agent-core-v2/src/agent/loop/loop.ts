@@ -222,8 +222,16 @@ export interface IAgentLoopSeed {
 
 export const IAgentLoopSeed = createDecorator<IAgentLoopSeed>('agentLoopSeed');
 
+export interface NativeContext {
+  readonly usage?: { readonly usedTokens: number; readonly maxTokens: number };
+  readonly compactingSince?: number;
+  readonly lastAutoCompaction?: symbol;
+  compact(messages: readonly Message[], signal: AbortSignal, instruction?: string): Promise<boolean>;
+}
+
 export interface IAgentLoopService extends EffectiveProfileReader {
   readonly _serviceBrand: undefined;
+  readonly nativeContext?: NativeContext;
 
   readonly requester: FullLoopLlmRequester;
 

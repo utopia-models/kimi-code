@@ -31,6 +31,7 @@ export interface AcpInitializeResult {
   readonly protocolVersion?: number;
   readonly agentCapabilities?: {
     readonly loadSession?: boolean;
+    readonly sessionCapabilities?: { readonly resume?: object | null };
     readonly promptCapabilities?: { readonly image?: boolean; readonly audio?: boolean; readonly embeddedContext?: boolean };
   };
   readonly agentInfo?: { readonly name?: string; readonly version?: string };

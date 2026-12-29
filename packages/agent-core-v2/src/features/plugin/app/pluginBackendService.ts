@@ -16,7 +16,12 @@ import { PLUGIN_BACKEND_RUNNER_SCRIPT } from './pluginBackendRunnerScript';
 import { normalizePluginId, type PluginBackendRuntimeEntry } from './types';
 import { IPluginUiGovernanceService } from './uiGovernance';
 
+export type ExternalContextEvent =
+  | { readonly type: 'context_usage'; readonly usedTokens: number; readonly maxTokens: number }
+  | { readonly type: 'compaction'; readonly status: 'in_progress' | 'completed' | 'failed' | 'cancelled' };
+
 export type ExternalHarnessStreamEvent =
+  | ExternalContextEvent
   | { readonly type: 'thought_delta'; readonly text: string }
   | { readonly type: 'text_delta'; readonly text: string }
   | {

@@ -17426,7 +17426,9 @@
                               "thinking",
                               "always_thinking",
                               "image_in",
-                              "video_in"
+                              "video_in",
+                              "native_context",
+                              "native_compact"
                             ],
                             "type": "string"
                           },

@@ -743,6 +743,8 @@ const pluginProviderCapabilityWireSchema = z.enum([
   'always_thinking',
   'image_in',
   'video_in',
+  'native_context',
+  'native_compact',
 ]);
 
 export const pluginProviderAcpTransportWireSchema = z.object({
