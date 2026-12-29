@@ -8,7 +8,10 @@ import { isPlainRecord } from '#/_base/utils/canonical-args';
 import type { ExternalHarnessStreamEvent } from '#/features/plugin/app/pluginBackendService';
 import type { ToolInputDisplay } from '#/tool/toolInputDisplay';
 
-import type { AcpToolCallContent, AcpToolCallLocation } from './acpStdioClient';
+export interface ExternalToolLocation {
+  readonly path: string;
+  readonly line?: number;
+}
 
 export interface ExternalToolState {
   readonly loopToolCallId: string;
@@ -18,8 +21,7 @@ export interface ExternalToolState {
   title: string;
   kind: string;
   rawInput: unknown;
-  locations: readonly AcpToolCallLocation[];
-  contents: readonly AcpToolCallContent[];
+  locations: readonly ExternalToolLocation[];
   diff?: { readonly path: string; readonly oldText?: string; readonly newText: string };
   outputText: string;
   publishedOutput?: string;
@@ -32,11 +34,19 @@ export type ExternalStepQueueItem =
   | { readonly kind: 'thought'; readonly text: string }
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'tool_call'; readonly state: ExternalToolState }
+  | {
+      readonly kind: 'retry';
+      readonly attempt: number;
+      readonly nextAttempt: number;
+      readonly maxAttempts: number;
+      readonly delayMs: number;
+      readonly error: { readonly name?: string; readonly message: string; readonly statusCode?: number };
+    }
   | { readonly kind: 'prompt_done'; readonly stopReason?: string; readonly usage?: TokenUsage }
   | { readonly kind: 'prompt_error'; readonly error: Error };
 
 export interface ExternalHarnessRunQueue {
-  readonly turnId: number;
+  turnId: number;
   readonly queue: ExternalStepQueueItem[];
   readonly toolByRawId: Map<string, ExternalToolState>;
   readonly wakeWaiters: Array<() => void>;
@@ -66,7 +76,13 @@ export interface ExternalSyncBoundary {
 }
 
 const KIND_TO_TOOL_NAME: Readonly<Record<string, string>> = {
-  read: 'Read', edit: 'Edit', delete: 'Edit', move: 'Edit', search: 'Grep', execute: 'Bash', fetch: 'FetchURL',
+  read: 'Read',
+  edit: 'Edit',
+  delete: 'Edit',
+  move: 'Edit',
+  search: 'Grep',
+  execute: 'Bash',
+  fetch: 'FetchURL',
 };
 
 export function wakeAllWaiters(waiters: Array<() => void>): void {
@@ -95,12 +111,16 @@ export function waitForSignalOrWake(
   });
 }
 
-export function sanitizeExternalToolName(explicitName: string | undefined, title: string | undefined, kind: string | undefined): string {
+export function sanitizeExternalToolName(
+  explicitName: string | undefined,
+  title: string | undefined,
+  kind: string | undefined,
+): string {
   const cleanExplicit = explicitName?.trim();
   if (cleanExplicit && /^[A-Za-z0-9_.:-]+$/.test(cleanExplicit)) return cleanExplicit;
   const token = title?.trim().split(/\s+/)[0];
   if (token && /^[A-Za-z0-9_.:-]+$/.test(token)) return token;
-  return KIND_TO_TOOL_NAME[kind ?? ''] ?? 'acp_tool';
+  return KIND_TO_TOOL_NAME[kind ?? ''] ?? 'agent_tool';
 }
 
 function extractStringField(input: unknown, keys: readonly string[]): string | undefined {
@@ -116,17 +136,11 @@ export function buildExternalToolDisplay(state: {
   readonly title: string;
   readonly kind: string;
   readonly rawInput: unknown;
-  readonly locations: readonly AcpToolCallLocation[];
-  readonly contents: readonly AcpToolCallContent[];
+  readonly locations: readonly ExternalToolLocation[];
   readonly diff?: { readonly path: string; readonly oldText?: string; readonly newText: string };
 }): ToolInputDisplay {
   if (state.diff !== undefined) {
     return { kind: 'diff', path: state.diff.path, before: state.diff.oldText ?? '', after: state.diff.newText };
-  }
-  for (const item of state.contents) {
-    if (item.type === 'diff' && typeof item.path === 'string' && typeof item.newText === 'string') {
-      return { kind: 'diff', path: item.path, before: typeof item.oldText === 'string' ? item.oldText : '', after: item.newText };
-    }
   }
   const cmd = extractStringField(state.rawInput, ['command', 'cmd', 'script', 'CommandLine', 'commandLine']);
   if (state.kind === 'execute' || cmd !== undefined) {
@@ -137,7 +151,11 @@ export function buildExternalToolDisplay(state: {
   if (filePath !== undefined && (state.kind === 'read' || state.kind === 'edit' || state.kind === 'delete')) {
     return { kind: 'file_io', operation: state.kind === 'read' ? 'read' : 'write', path: filePath };
   }
-  return { kind: 'generic', summary: state.title.trim() || 'External Tool', ...(state.rawInput !== undefined ? { detail: state.rawInput } : {}) };
+  return {
+    kind: 'generic',
+    summary: state.title.trim() || 'External Tool',
+    ...(state.rawInput !== undefined ? { detail: state.rawInput } : {}),
+  };
 }
 
 export function createExternalRunQueue(turnId: number): ExternalHarnessRunQueue {
@@ -178,13 +196,48 @@ export function applyStreamEventToRunQueue(
   registerToolState: (state: ExternalToolState) => void,
   onRunningToolOutputChanged: (state: ExternalToolState) => void,
 ): void {
-  if (run.promptFinished || run.cancelSent || event.type === 'context_usage' || event.type === 'compaction') return;
-  if (event.type === 'thought_delta') {
+  if (
+    run.promptFinished ||
+    run.cancelSent ||
+    event.type === 'context_usage' ||
+    event.type === 'compaction' ||
+    event.type === 'todos' ||
+    event.type === 'notification'
+  ) {
+    return;
+  }
+  if (event.type === 'reasoning' || event.type === 'thought_delta') {
     if (event.text) pushExternalRunItem(run, { kind: 'thought', text: event.text });
     return;
   }
-  if (event.type === 'text_delta') {
+  if (event.type === 'text' || event.type === 'text_delta') {
     if (event.text) pushExternalRunItem(run, { kind: 'text', text: event.text });
+    return;
+  }
+  if (event.type === 'retry') {
+    const attempt = Number.isFinite(event.attempt) && event.attempt > 0 ? Math.trunc(event.attempt) : 1;
+    const nextAttempt =
+      typeof event.nextAttempt === 'number' && Number.isFinite(event.nextAttempt) && event.nextAttempt > 0
+        ? Math.trunc(event.nextAttempt)
+        : attempt + 1;
+    const maxAttempts =
+      Number.isFinite(event.maxAttempts) && event.maxAttempts > 0 ? Math.trunc(event.maxAttempts) : Math.max(attempt, nextAttempt);
+    const delayMs = Number.isFinite(event.delayMs) && event.delayMs >= 0 ? event.delayMs : 0;
+    const rawErr: Record<string, unknown> = isPlainRecord(event.error) ? event.error : {};
+    pushExternalRunItem(run, {
+      kind: 'retry',
+      attempt,
+      nextAttempt,
+      maxAttempts,
+      delayMs,
+      error: {
+        ...(typeof rawErr['name'] === 'string' && rawErr['name'].trim() ? { name: rawErr['name'].trim() } : {}),
+        message: typeof rawErr['message'] === 'string' && rawErr['message'] ? rawErr['message'] : 'Retrying request',
+        ...(typeof rawErr['statusCode'] === 'number' && Number.isFinite(rawErr['statusCode'])
+          ? { statusCode: Math.trunc(rawErr['statusCode']) }
+          : {}),
+      },
+    });
     return;
   }
   if (event.type === 'usage') {
@@ -196,7 +249,10 @@ export function applyStreamEventToRunQueue(
     };
     return;
   }
-  const rawId = event.toolCallId;
+  const rawId =
+    (typeof event.id === 'string' && event.id.trim()) ||
+    (typeof event.toolCallId === 'string' && event.toolCallId.trim()) ||
+    '';
   if (!rawId) return;
   let state = run.toolByRawId.get(rawId);
   if (state?.settled) return;
@@ -204,7 +260,7 @@ export function applyStreamEventToRunQueue(
   if (state === undefined) {
     const rawKind = event.type === 'tool_start' && event.kind ? event.kind : 'other';
     const rawTitle = (event.type === 'tool_start' || event.type === 'tool_update') && event.title ? event.title : '';
-    const explicitName = event.type === 'tool_start' ? event.toolName : undefined;
+    const explicitName = event.type === 'tool_start' ? (event.name ?? event.toolName) : undefined;
     state = {
       loopToolCallId: `acp_${run.turnId}_${rawId}`,
       rawToolCallId: rawId,
@@ -214,7 +270,6 @@ export function applyStreamEventToRunQueue(
       kind: rawKind,
       rawInput: event.type === 'tool_start' ? event.input : undefined,
       locations: event.type === 'tool_start' && event.locations ? event.locations : [],
-      contents: [],
       outputText: '',
       status: 'in_progress',
       settled: false,
@@ -228,13 +283,19 @@ export function applyStreamEventToRunQueue(
       if (event.kind) state.kind = event.kind;
       if (event.input !== undefined) state.rawInput = event.input;
       if (event.locations && event.locations.length > 0) state.locations = event.locations;
-      if (event.toolName) state.toolName = sanitizeExternalToolName(event.toolName, state.title, state.kind);
+      const nextExplicit = event.name ?? event.toolName;
+      if (nextExplicit) state.toolName = sanitizeExternalToolName(nextExplicit, state.title, state.kind);
     }
   }
   if (event.type === 'tool_update' && event.diff !== undefined) state.diff = event.diff;
 
   let outputChanged = false;
-  if ((event.type === 'tool_update' || event.type === 'tool_end') && typeof event.outputText === 'string' && event.outputText.length > 0 && event.outputText !== state.outputText) {
+  if (
+    (event.type === 'tool_update' || event.type === 'tool_end') &&
+    typeof event.outputText === 'string' &&
+    event.outputText.length > 0 &&
+    event.outputText !== state.outputText
+  ) {
     state.outputText = event.outputText;
     outputChanged = true;
   }
@@ -256,9 +317,25 @@ export function applyStreamEventToRunQueue(
 }
 
 const SYSTEM_REMINDER_ONLY_RE = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
+const PLUGIN_AGENT_NOTIFICATION_RE = /^\s*<notification\b[^>]*\bsource_kind="plugin_agent"[^>]*>[\s\S]*<\/notification>\s*$/;
+
+export function isPluginAgentNotificationMessage(msg: Message): boolean {
+  if (msg.role !== 'user') return false;
+  const origin =
+    (msg as { readonly origin?: { readonly kind?: string; readonly notificationId?: string } }).origin ??
+    (msg.attributes?.origin as { readonly kind?: string; readonly notificationId?: string } | undefined);
+  if (origin?.kind === 'task' && typeof origin.notificationId === 'string' && origin.notificationId.startsWith('plugin:')) {
+    return true;
+  }
+  return (
+    msg.content.length > 0 &&
+    msg.content.every((part) => part.type === 'text' && PLUGIN_AGENT_NOTIFICATION_RE.test(part.text))
+  );
+}
 
 export function isInjectedUserMessage(msg: Message): boolean {
   if (msg.role !== 'user') return false;
+  if (isPluginAgentNotificationMessage(msg)) return true;
   const origin =
     (msg as { readonly origin?: { readonly kind?: string } }).origin ??
     (msg.attributes?.origin as { readonly kind?: string } | undefined);
@@ -267,6 +344,12 @@ export function isInjectedUserMessage(msg: Message): boolean {
     msg.content.length > 0 &&
     msg.content.every((part) => part.type === 'text' && SYSTEM_REMINDER_ONLY_RE.test(part.text))
   );
+}
+
+export function filterSyncableMessages(messages: readonly Message[]): readonly Message[] {
+  return messages.some(isPluginAgentNotificationMessage)
+    ? messages.filter((msg) => !isPluginAgentNotificationMessage(msg))
+    : messages;
 }
 
 export function fingerprintMessage(msg: Message): string {
@@ -293,18 +376,25 @@ export function fingerprintMessage(msg: Message): string {
 }
 
 export function syncBoundary(messages: readonly Message[]): ExternalSyncBoundary {
+  const syncable = filterSyncableMessages(messages);
   const hash = createHash('sha256');
-  for (const message of messages) hash.update(fingerprintMessage(message));
-  return { count: messages.length, digest: hash.digest('hex') };
+  for (const message of syncable) hash.update(fingerprintMessage(message));
+  return { count: syncable.length, digest: hash.digest('hex') };
 }
 
 export function prefixIntact(messages: readonly Message[], state: ExternalSyncBoundary): boolean {
-  return state.count === 0 || (messages.length >= state.count && syncBoundary(messages.slice(0, state.count)).digest === state.digest);
+  const syncable = filterSyncableMessages(messages);
+  return (
+    state.count === 0 ||
+    (syncable.length >= state.count && syncBoundary(syncable.slice(0, state.count)).digest === state.digest)
+  );
 }
 
 function summarizeMessageForPriorContext(msg: Message, native: boolean): string {
   if (isInjectedUserMessage(msg)) return '';
-  const lines = msg.content.flatMap((part) => part.type === 'text' ? [part.text] : part.type === 'think' ? [] : [`[${part.type} attachment]`]);
+  const lines = msg.content.flatMap((part) =>
+    part.type === 'text' ? [part.text] : part.type === 'think' ? [] : [`[${part.type} attachment]`],
+  );
   if (msg.role === 'assistant') {
     for (const call of msg.toolCalls) {
       const args = call.arguments ?? '';
@@ -324,15 +414,18 @@ export function formatMessagesAsPriorContext(messages: readonly Message[], nativ
 }
 
 export function computeExternalSessionSyncPlan(
-  messages: readonly Message[],
+  rawMessages: readonly Message[],
   prev: ExternalSessionSyncState | ExternalSyncBoundary,
-  native = false,
+  native = true,
   pendingPromptIds?: ReadonlySet<string>,
 ): ExternalSessionSyncPlan {
+  const messages = filterSyncableMessages(rawMessages);
   const count = 'syncedFingerprints' in prev ? prev.syncedFingerprints.length : prev.count;
-  const resetSession = prev.forceReset === true || ('syncedFingerprints' in prev
-    ? messages.length < count || prev.syncedFingerprints.some((hash, i) => fingerprintMessage(messages[i]!) !== hash)
-    : !prefixIntact(messages, prev));
+  const resetSession =
+    prev.forceReset === true ||
+    ('syncedFingerprints' in prev
+      ? messages.length < count || prev.syncedFingerprints.some((hash, i) => fingerprintMessage(messages[i]!) !== hash)
+      : !prefixIntact(messages, prev));
   const from = resetSession ? 0 : count;
   let last = messages.length - 1;
   while (last >= from && isInjectedUserMessage(messages[last]!)) last -= 1;

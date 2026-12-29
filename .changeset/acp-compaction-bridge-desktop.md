@@ -2,4 +2,4 @@
 "kimi-code-app": patch
 ---
 
-Show the context usage and limits reported by external agents, and let them compact their own sessions.
+Show external agent context windows, compaction state, and plugin runtime diagnostics, and remove sandbox-side dynamic provider registration.

@@ -335,6 +335,7 @@ export interface IAgentLoopService extends EffectiveProfileReader {
   notifyClient(input: LoopNotifyMessage): Promise<SteerResult>;
   notify(input: LoopNotifyMessage): LoopSubmitResult;
   notify(note?: LoopNotify): LoopNotifyHandle;
+  steerNow?(input: LoopNotifyMessage): Promise<LoopSubmitResult>;
   sendNow(input: LoopNotifyMessage): LoopSubmitResult;
   sendNow(promptIds: readonly string[]): Promise<void>;
 

@@ -1624,31 +1624,7 @@ export type AppPluginPermissionScope =
   | 'plugins:manage';
 
 export type AppPluginProviderEffort = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type AppPluginProviderCapability = 'thinking' | 'always_thinking' | 'image_in' | 'video_in' | 'native_context' | 'native_compact';
-export type AppPluginProviderHttpProtocol = 'openai' | 'openai_responses' | 'anthropic' | 'google-genai';
-
-export interface AppPluginProviderAcpTransport {
-  kind: 'acp';
-  command: string;
-  args?: string[];
-  cwd?: string;
-  env?: Record<string, string>;
-  scrubEnv?: string[];
-}
-
-export interface AppPluginProviderBackendTransport {
-  kind: 'backend';
-  method: string;
-  params?: Record<string, unknown>;
-}
-
-export interface AppPluginProviderHttpTransport {
-  kind: 'http';
-  protocol: AppPluginProviderHttpProtocol;
-  baseUrl: string;
-  apiKey?: string;
-  headers?: Record<string, string>;
-}
+export type AppPluginProviderCapability = 'thinking' | 'always_thinking' | 'image_in' | 'video_in';
 
 export interface AppPluginProviderModelSpec {
   id: string;
@@ -1659,21 +1635,6 @@ export interface AppPluginProviderModelSpec {
   supportEfforts?: AppPluginProviderEffort[];
   defaultEffort?: AppPluginProviderEffort;
   effortWireModels?: Partial<Record<AppPluginProviderEffort, string>>;
-}
-
-export interface AppRegisterPluginProviderInput {
-  id: string;
-  name: string;
-  transport:
-    | AppPluginProviderAcpTransport
-    | AppPluginProviderBackendTransport
-    | AppPluginProviderHttpTransport;
-  models: AppPluginProviderModelSpec[];
-}
-
-export interface AppRegisterPluginProviderResult {
-  providerId: string;
-  modelIds: string[];
 }
 
 export type AppPluginUiKimiPermission = AppPluginPermissionScope;
@@ -2458,14 +2419,6 @@ export interface KimiWebApi {
       signal?: AbortSignal;
     },
   ): Promise<{ result: unknown }>;
-  registerPluginProvider?(
-    pluginId: string,
-    input: AppRegisterPluginProviderInput,
-  ): Promise<AppRegisterPluginProviderResult>;
-  unregisterPluginProvider?(
-    pluginId: string,
-    providerId: string,
-  ): Promise<{ ok: true; removed: boolean }>;
   pluginNetFetch(
     pluginId: string,
     input: AppPluginNetFetchInput,

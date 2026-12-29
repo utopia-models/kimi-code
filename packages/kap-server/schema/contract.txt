@@ -45,20 +45,6 @@ DELETE /api/v1/plugins/{plugin_id}/kv/{key} response 200<code=0>: shape 9526339b
 DELETE /api/v1/plugins/{plugin_id}/kv/{key} response 200<code=40001>: shape a642160a
 DELETE /api/v1/plugins/{plugin_id}/kv/{key} response 200<code=40419>: shape 9284928a
 DELETE /api/v1/plugins/{plugin_id}/kv/{key}: operation
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} param path:plugin_id: string minLength=1
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} param path:provider_id: string minLength=1
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200: oneOf
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=0>.code: enum 0
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=0>.data.ok: enum true
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=0>.data.removed: boolean
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=0>.data: object closed
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=0>.details: any optional
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=0>.msg: string
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=0>.request_id: string
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=0>: object closed
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=40001>: shape a642160a
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id} response 200<code=40419>: shape 9284928a
-DELETE /api/v1/plugins/{plugin_id}/providers/{provider_id}: operation
 DELETE /api/v1/provider_registries/{registry_id} param path:registry_id: string minLength=1
 DELETE /api/v1/provider_registries/{registry_id} response 200: oneOf
 DELETE /api/v1/provider_registries/{registry_id} response 200<code=0>: shape bd9a967a
@@ -3193,59 +3179,6 @@ POST /api/v1/plugins/{plugin_id}/net:fetch response 404: shape 9284928a
 POST /api/v1/plugins/{plugin_id}/net:fetch response 413: shape b2ce4116
 POST /api/v1/plugins/{plugin_id}/net:fetch response 502: shape c8fef53e
 POST /api/v1/plugins/{plugin_id}/net:fetch: operation
-POST /api/v1/plugins/{plugin_id}/providers param path:plugin_id: string minLength=1
-POST /api/v1/plugins/{plugin_id}/providers request.id: string minLength=1
-POST /api/v1/plugins/{plugin_id}/providers request.models: array minItems=1
-POST /api/v1/plugins/{plugin_id}/providers request.models[].capabilities: array optional
-POST /api/v1/plugins/{plugin_id}/providers request.models[].capabilities[]: enum "always_thinking"|"image_in"|"native_compact"|"native_context"|"thinking"|"video_in"
-POST /api/v1/plugins/{plugin_id}/providers request.models[].default_effort: enum "high"|"low"|"max"|"medium"|"off"|"xhigh" optional
-POST /api/v1/plugins/{plugin_id}/providers request.models[].effort_wire_models: object optional
-POST /api/v1/plugins/{plugin_id}/providers request.models[].effort_wire_models{*}: string minLength=1 optional
-POST /api/v1/plugins/{plugin_id}/providers request.models[].id: string minLength=1
-POST /api/v1/plugins/{plugin_id}/providers request.models[].max_context_size: integer maximum=9007199254740991 exclusiveMinimum=0 optional
-POST /api/v1/plugins/{plugin_id}/providers request.models[].name: string minLength=1 optional
-POST /api/v1/plugins/{plugin_id}/providers request.models[].support_efforts: array optional
-POST /api/v1/plugins/{plugin_id}/providers request.models[].support_efforts[]: enum "high"|"low"|"max"|"medium"|"off"|"xhigh"
-POST /api/v1/plugins/{plugin_id}/providers request.models[].wire_model: string minLength=1 optional
-POST /api/v1/plugins/{plugin_id}/providers request.models[]: object
-POST /api/v1/plugins/{plugin_id}/providers request.name: string minLength=1
-POST /api/v1/plugins/{plugin_id}/providers request.transport: oneOf
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>.args: array optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>.args[]: string
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>.command: string minLength=1
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>.cwd: string minLength=1 optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>.env: object optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>.env{*}: string optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>.kind: enum "acp"
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>.scrub_env: array optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>.scrub_env[]: string minLength=1
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#0>: object
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#1>.kind: enum "backend"
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#1>.method: string minLength=1
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#1>.params: object optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#1>.params{*}: any optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#1>: object
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#2>.api_key: string optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#2>.base_url: string minLength=1
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#2>.headers: object optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#2>.headers{*}: string optional
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#2>.kind: enum "http"
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#2>.protocol: enum "anthropic"|"google-genai"|"openai"|"openai_responses"
-POST /api/v1/plugins/{plugin_id}/providers request.transport<#2>: object
-POST /api/v1/plugins/{plugin_id}/providers request: object
-POST /api/v1/plugins/{plugin_id}/providers response 200: oneOf
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=0>.code: enum 0
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=0>.data.model_ids: array
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=0>.data.model_ids[]: string
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=0>.data.provider_id: string
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=0>.data: object closed
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=0>.details: any optional
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=0>.msg: string
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=0>.request_id: string
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=0>: object closed
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=40001>: shape a642160a
-POST /api/v1/plugins/{plugin_id}/providers response 200<code=40419>: shape 9284928a
-POST /api/v1/plugins/{plugin_id}/providers: operation
 POST /api/v1/plugins/{plugin_id}/settings:resolve param path:plugin_id: string minLength=1
 POST /api/v1/plugins/{plugin_id}/settings:resolve response 200: oneOf
 POST /api/v1/plugins/{plugin_id}/settings:resolve response 200<code=0>.code: enum 0

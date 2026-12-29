@@ -125,9 +125,9 @@ Kimi Code never executes plugin JavaScript directly inside the host `kap-server`
 
 1. **Tier 1 — Pure Web Sandbox Persistent Background (`"main"` eager background wake-up, no Node.js APIs)**:
    - `"main": "./dist/index.js"` runs inside an isolated opaque-origin `<iframe sandbox="allow-scripts">` browser environment with the `ctx.*` SDK (`ctx.fs` is physically confined to `~/.kimi-code/plugin-data/<plugin-id>/`; there is **no** `node:fs`, `child_process`, or Node.js built-in module access in `dist/index.js`).
-   - **Automatic background boot without opening UI**: As soon as a plugin declares `"activationEvents"` (`"onStartup"`, `"onSessionOpen"`, `"onToolCall"`, or `"onToolCall:<toolName>"`), or declares and the user approves **any** of `"tools:register"`, `"hooks:register"`, `"commands:register"`, `"mentions:register"`, or `"providers:register"` in `permissions.scopes` — or declares top-level `"marketplaces"` together with `"main"` and an approved `"plugins:manage"` scope — the client automatically boots the hidden background sandbox when that activation condition occurs and runs `activate(ctx)` — the user does **not** need to open any plugin page or panel first or register a dummy slash command.
+   - **Automatic background boot without opening UI**: As soon as a plugin declares `"activationEvents"` (`"onStartup"`, `"onSessionOpen"`, `"onToolCall"`, or `"onToolCall:<toolName>"`), or declares and the user approves **any** of `"tools:register"`, `"hooks:register"`, `"commands:register"`, or `"mentions:register"` in `permissions.scopes` — or declares top-level `"marketplaces"` together with `"main"` and an approved `"plugins:manage"` scope — the client automatically boots the hidden background sandbox when that activation condition occurs and runs `activate(ctx)` — the user does **not** need to open any plugin page or panel first or register a dummy slash command.
 
-2. **Tier 2A — Private Local Node.js Backend (Top-Level `"backend"` + `ctx.backend.call`, Never Exposed to LLM Tool Tables)**:
+2. **Tier 2A — Private Local Node.js Backend & External Agent Host (`"backend"` + `activate(host)` / `ctx.backend.call`)**:
    - Declare `"backend"` at the top level of `kimi.plugin.json` as a relative `.js` / `.mjs` / `.cjs` module path inside the plugin root (no `..` traversal or out-of-root symlinks) or `{ "entry", "env"? }`:
      ```json
      "backend": "./backend/index.mjs"
@@ -139,7 +139,8 @@ Kimi Code never executes plugin JavaScript directly inside the host `kap-server`
        "env": { "CUSTOM_FLAG": "1" }
      }
      ```
-   - Export plain async methods from `./backend/index.mjs` (`export default { async foo(args, ctx) {} }`, `export default { methods: { foo(args, ctx) {} } }`, or named `export async function foo(args, ctx) {}`; `then` and `_`-prefixed helpers are ignored — zero MCP `tools` / `inputSchema` boilerplate!):
+   - **Auto-boot `activate(host)`**: When `ui_plugins` is enabled and an enabled plugin declares top-level `"backend"`, has `localProcessTrusted === true`, and has an approved `"providers:register"` scope (or `"onStartup"` in `activationEvents`), the server automatically spawns the Node process on server startup, plugin enable, reload, or governance approval and calls `export async function activate(host)` if exported.
+   - **Private UI RPCs (`ctx.backend.call`, never exposed to LLM tool tables)**: Export plain async methods from `./backend/index.mjs` (`export default { async foo(args, ctx) {} }`, `export default { methods: { foo(args, ctx) {} } }`, or named `export async function foo(args, ctx) {}`; `activate`, `then`, and `_`-prefixed helpers are excluded from UI RPCs):
      ```js
      export default {
        async compilePdf(args, ctx) {
@@ -159,8 +160,8 @@ Kimi Code never executes plugin JavaScript directly inside the host `kap-server`
      ```js
      const res = await ctx.backend.call('compilePdf', { texFile: 'main.tex' }, { signal, timeoutMs });
      ```
-   - **Host-managed pooled single process & `\n`-only NDJSON framing**: Kimi Code hosts `"backend"` using its built-in Node runtime (`KIMI_BUNDLED_NODE_PATH` / Electron `ELECTRON_RUN_AS_NODE=1` / native CLI `__plugin_run_node` / `process.execPath`, requiring zero `node` on the user's `PATH`), decodes UTF-8 strictly via `StringDecoder('utf8')` splitting only on `\n` (never `node:readline`, immune to `U+2028` / `U+2029` line-splitting), pools at most **1** child process per plugin (lazy-spawned on first call, multiplexed concurrently by request ID with `AbortSignal` cancellation and 120s default timeout, and recycled automatically on hot reload, disable, governance change, or uninstall), sets `cwd` to `KIMI_PLUGIN_ROOT`, pre-creates `KIMI_PLUGIN_DATA_DIR`, and injects `KIMI_CODE_HOME`, `KIMI_PLUGIN_ROOT`, `KIMI_PLUGIN_DATA_DIR`, `KIMI_CODE_BASE_URL`, `KIMI_CODE_OAUTH_HOST`, and `KIMI_MSH_*`.
-   - **Anti-Pattern Strictly Forbidden**: **NEVER** instruct a developer or user to manually start a `127.0.0.1:<port>` / `localhost:<port>` local HTTP server and connect to it with `fetch()` just to call local Node.js from a UI plugin. Always declare top-level `"backend": "./backend/index.mjs"` and call `await ctx.backend.call(method, args)`.
+   - **Host-managed pooled single process & `\n`-only NDJSON framing**: Kimi Code hosts `"backend"` using its built-in Node runtime (`KIMI_BUNDLED_NODE_PATH` / Electron `ELECTRON_RUN_AS_NODE=1` / native CLI `__plugin_run_node` / `process.execPath`, requiring zero `node` on the user's `PATH`), decodes UTF-8 strictly via `StringDecoder('utf8')` splitting only on `\n` (never `node:readline`, immune to `U+2028` / `U+2029` line-splitting), pools at most **1** child process per plugin, pushes live decrypted settings via `host.onSettingsChange` when saved in plugin settings without restarting the process, and recycles automatically on hot reload, disable, governance change, or uninstall. Sets `cwd` to `KIMI_PLUGIN_ROOT`, pre-creates `KIMI_PLUGIN_DATA_DIR`, and injects `KIMI_CODE_HOME`, `KIMI_PLUGIN_ROOT`, `KIMI_PLUGIN_DATA_DIR`, `KIMI_CODE_BASE_URL`, `KIMI_CODE_OAUTH_HOST`, and `KIMI_MSH_*`.
+   - **Anti-Pattern Strictly Forbidden**: **NEVER** instruct a developer or user to manually start a `127.0.0.1:<port>` / `localhost:<port>` local HTTP server and connect to it with `fetch()` just to call local Node.js from a UI plugin. Always declare top-level `"backend": "./backend/index.mjs"` and use `activate(host)` or `await ctx.backend.call(method, args)`.
 
    **Tier 2B — Agent-Facing Managed MCP Servers (`mcpServers` + `ctx.mcp.callTool`)**:
    - Declare standard `mcpServers` (`command`/`args`/`env` or `url`) when tools should be exposed to AI Agent sessions (and optionally invoked from the UI via `ctx.mcp.callTool('<serverName>', '<toolName>', args)`). Custom `stdio` MCP servers should split UTF-8 frames strictly on `\n` rather than `node:readline`.
@@ -199,42 +200,76 @@ Kimi Code never executes plugin JavaScript directly inside the host `kap-server`
   - `"hooks:register"`: Subscribe to lifecycle hooks (`ctx.hooks.on`, including `{ appendToolOutput }` on `PostToolUse`—appended after the full tool result without dropping content beyond the 2,000-character hook preview, subject to the engine's overall 50,000-character tool output cap—and bounded-await `{ additionalContext }` injection on `PostToolBatch`).
   - `"commands:register"`: Register runtime slash commands (`ctx.commands.register`).
   - `"mentions:register"`: Register `@` mention data sources (`ctx.composer.registerMention`).
-  - `"providers:register"`: Register or update in-memory dynamic model providers (`await ctx.providers.register(input)` -> `{ dispose() }` and `await ctx.providers.unregister(providerId)`) without writing to `config.toml`; registered models appear in the native model selector as `${provider.id}/${model.id}` and disappear automatically on disable, reload, or uninstall. Cannot override built-in `'kimi'` or static `config.toml` providers. Supports three `transport` kinds plus per-effort wire model folding (`supportEfforts` + `effortWireModels`):
-    - `transport: { kind: 'http', protocol: 'openai' | 'openai_responses' | 'anthropic' | 'google-genai', baseUrl, apiKey?, headers? }` — `baseUrl` (and any HTTP redirects) must match an approved origin in `permissions.network`.
-    - `transport: { kind: 'acp', command, args?, cwd?, env?, scrubEnv? }` — runs turns through Kimi Code's built-in ACP v1 runner (streaming thinking/text/tool cards into `wire.jsonl`, bridging `session/request_permission` and `session/cancel`); requires approved `trustLevel: "local-process"` (`"backend"`, `stdio` `mcpServers`, `"hooks"`, or top-level `"trustLevel": "local-process"`).
-    - `transport: { kind: 'backend', method, params? }` — streams turns directly through the plugin's declared top-level `"backend"` method `async method(turnReq, ctx, control)` (`turnReq` supplies `{ sessionId, turnId, providerId, modelId, wireModel, effort, cwd, workspaceRoot, permissionMode, resetSession, priorContextText, prompt, params }`, and `control` provides `{ signal, emit, requestApproval, requestQuestion }`); requires top-level `"backend"` and approved `trustLevel: "local-process"`.
-    - Add `native_context` to `models[].capabilities` only for ACP or backend models that manage their own automatic compaction. For ACP, advertise `compact` through `available_commands_update` and send `compaction_update` with a matching `compactionId` and terminal status. Report the window via `usage_update` (`used`, `size`).
-    - Backend models with `native_context` receive `operation: 'turn' | 'compact'` and optionally an opaque `externalSessionId`. Treat a missing operation from an older host as `turn`. Return `{ externalSessionId?, stopReason? }` alongside any existing result. Start fresh on `resetSession`; always ingest nonempty `priorContextText` as historical context, even after resuming. Never execute prior tool calls. Only return `{ sessionMissing: true }` before submitting a prompt or producing any events or side effects. The host can then rebuild once with full history.
-    - Also declare `native_compact` for backend manual compaction. Use `prompt` for optional instructions. Return `{ compacted: true }` on success, `{ unsupported: true }` only before starting an unsupported operation. Report errors and cancellation explicitly. Emit `{ type: 'context_usage', usedTokens, maxTokens }` for window occupancy separately from `usage`, and `{ type: 'compaction', status: 'in_progress' | 'completed' | 'failed' | 'cancelled' }` for the operation lifecycle.
-    ```js
-    const handle = await ctx.providers.register({
-      id: 'custom-llm-gateway',
-      name: 'Custom LLM Gateway',
-      transport: {
-        kind: 'acp',
-        command: 'sample-acp-agent',
-        args: ['--acp'],
-        scrubEnv: ['SAMPLE_AGENT_*']
-      },
-      models: [
-        {
-          id: 'model-pro',
-          name: 'Model Pro',
-          maxContextSize: 1048576,
-          capabilities: ['thinking', 'image_in'],
-          supportEfforts: ['low', 'medium', 'high', 'xhigh'],
-          defaultEffort: 'high',
-          effortWireModels: {
-            low: 'model-pro-low',
-            medium: 'model-pro-medium',
-            high: 'model-pro-high',
-            xhigh: 'model-pro-xhigh'
-          }
-        }
-      ]
-    });
-    ctx.subscriptions.push(handle);
+  - `"providers:register"`: Register external AI Agents from the plugin's local Node `"backend"` `activate(host)` entrypoint via `await host.agents.register(spec)` -> `{ dispose(): void }` and `await host.agents.unregister(id)` (requires top-level `"backend"` and approved `trustLevel: "local-process"`). Models register in memory as `${spec.id}/${model.id}` under `provider.type = "agent"` (all external agent models manage their own context window by default), broadcast `ModelCatalogChanged` live to Desktop/Web/CLI model selectors, and clean up automatically on plugin disable, uninstall, or backend process exit. Cannot override built-in `'kimi'` or static `config.toml` providers.
+
+    **Compact External Agent Node Host Contract (`backend/index.mjs` -> `activate(host)`)**:
+    ```ts
+    type Effort = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+    type Capability = 'thinking' | 'always_thinking' | 'image_in' | 'video_in';
+    type PromptBlock = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string };
+
+    interface PluginNodeHost {
+      getSettings(): Promise<Record<string, unknown>>; // decrypted plugin settings (incl. secret keys)
+      onSettingsChange(cb: (nextSettings: Record<string, unknown>) => void): { dispose(): void };
+      setDiagnostics(items: Array<{ severity: 'info' | 'warn' | 'error'; message: string }>): Promise<void>; // pass [] to clear
+      agents: {
+        register(spec: RegisterPluginAgentSpec): Promise<{ dispose(): void }>;
+        unregister(id: string): Promise<void>;
+      };
+    }
+
+    interface RegisterPluginAgentSpec {
+      id: string; // /^[a-z0-9][a-z0-9._-]{0,63}$/
+      name: string;
+      models: Array<{
+        id: string;
+        name?: string;
+        wireModel?: string;
+        maxContextSize?: number;
+        capabilities?: Capability[];
+        supportEfforts?: Effort[];
+        defaultEffort?: Effort;
+        effortWireModels?: Partial<Record<Effort, string>>;
+      }>;
+      openSession(session: PluginAgentSessionBridge): PluginAgentSessionController | Promise<PluginAgentSessionController>;
+    }
+
+    interface PluginAgentSessionBridge {
+      readonly sessionId: string;
+      readonly agentId: string;
+      readonly externalSessionId?: string; // restored from Kimi checkpoint on resume
+      emit(
+        event:
+          | { type: 'reasoning' | 'thought_delta'; text: string }
+          | { type: 'text' | 'text_delta'; text: string }
+          | { type: 'tool_start'; id: string; name?: string; title?: string; kind?: string; input?: unknown; locations?: Array<{ path: string; line?: number }> }
+          | { type: 'tool_update'; id: string; title?: string; status?: 'pending' | 'in_progress' | 'completed' | 'failed'; outputText?: string; diff?: { path: string; oldText?: string; newText: string } }
+          | { type: 'tool_end'; id: string; status?: 'completed' | 'failed'; outputText?: string; isError?: boolean }
+          | { type: 'retry'; attempt: number; maxAttempts: number; nextAttempt?: number; delayMs: number; error: { name?: string; message: string; statusCode?: number } }
+          | { type: 'todos'; items: Array<{ title: string; status: 'pending' | 'in_progress' | 'done' }> }
+          | { type: 'notification'; title: string; body: string; severity?: 'info' | 'warning' | 'error' }
+          | { type: 'context_usage'; usedTokens: number; maxTokens: number }
+          | { type: 'compaction'; status: 'in_progress' | 'completed' | 'failed' | 'cancelled' }
+          | { type: 'usage'; inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; cachedWriteTokens?: number }
+      ): void;
+      requestApproval(req: { toolCallId?: string; toolName?: string; action?: string; description: string; command?: string; path?: string; cwd?: string }): Promise<{ approved: boolean; scope?: 'once' | 'session'; reason?: string }>;
+      requestQuestion(req: { questions: Array<{ question: string; header?: string; multiSelect?: boolean; options: Array<{ label: string; description?: string }> }> }): Promise<{ answers: Record<string, string>; dismissed?: boolean }>;
+    }
+
+    interface PluginAgentSessionController {
+      send(turn: {
+        turnId: number; modelId: string; wireModel: string; effort: string;
+        cwd: string; workspaceRoot: string; permissionMode: string;
+        resetSession: boolean; priorContext: string; prompt: PromptBlock[]; signal: AbortSignal;
+      }): Promise<{ externalSessionId?: string; text?: string; stopReason?: string; sessionMissing?: boolean }>;
+      steer?(input: { prompt: PromptBlock[] }): Promise<{ handled?: boolean } | void>;
+      compact?(instruction?: string): Promise<{ externalSessionId?: string; unsupported?: boolean } | void>;
+      cancel?(): Promise<void> | void;
+      close?(): Promise<void> | void;
+    }
     ```
+    - Start a fresh external session when `turn.resetSession === true`, and ingest non-empty `turn.priorContext` as historical context without re-executing earlier tool calls. Return `{ sessionMissing: true }` only before emitting any events or side effects so Kimi Code can rebuild once from full history.
+    - When `steer` is omitted or returns `{ handled: false }`, mid-turn user steers enter Kimi Code's normal prompt queue. When `compact` is omitted or returns `{ unsupported: true }`, manual `/compact` falls back automatically to a single-turn toolless summary.
   - `"plugins:manage"`: Query installed plugins, listen for changes, open details, reload, export sanitized `.zip` plugin packages, register custom marketplace tab views, or trigger guarded `.zip` / directory installation (`ctx.plugins`, `ctx.ui.registerMarketplacePage`).
 - **`marketplaces`** (optional, requires `"plugins:manage"`): Add team plugin sources as top-level tabs inside **Extensions** (alongside **Marketplace** and **Installed**). Each item is `{ "id", "title", "url", "page"? }`; `url` is an `http://` or `https://` JSON index without credentials:
 
@@ -384,7 +419,7 @@ All three UI locations (`pages`, `panels`, `sessionCards`) share **one unified m
 - **Environment, Runtime & Guarded Plugin Catalog APIs**:
   - `ctx.env.get()` / `ctx.env.onChange(cb)`, `ctx.onDeepLink(cb)`, `ctx.openExternal(url)`, `ctx.clipboard.{readText, writeText}`.
   - `ctx.settings.{get, set, onChange}`, `ctx.permissions.contains(query)`.
-  - `ctx.tools.register({ name, description, parameters, disclosure?: 'inline' | 'deferred', title?(args), execute(args, context) })` (`disclosure` defaults to `'deferred'`; `'inline'` enters the first-turn inline tool baseline when registered before session start), `ctx.hooks.on`, `ctx.commands.register`, `ctx.composer.{registerMention, insertReference}`, `ctx.providers.{register, unregister}`, `ctx.backend.call(method, args?, { signal?, timeoutMs? })`, `ctx.mcp.callTool`.
+  - `ctx.tools.register({ name, description, parameters, disclosure?: 'inline' | 'deferred', title?(args), execute(args, context) })` (`disclosure` defaults to `'deferred'`; `'inline'` enters the first-turn inline tool baseline when registered before session start), `ctx.hooks.on`, `ctx.commands.register`, `ctx.composer.{registerMention, insertReference}`, `ctx.backend.call(method, args?, { signal?, timeoutMs? })`, `ctx.mcp.callTool`.
   - `ctx.plugins.{list, onChange, install, reload, openDetails, exportPackage}` (requires `"plugins:manage"`):
     - `ctx.plugins.install({ source })`: Prompts with the native host confirmation dialog on first-time installs, upgrades that request new permissions / `local-process` trust / added MCP servers or hooks, or upgrades that overwrite `locallyModified: true` (or ahead local versions); already-installed plugins with zero new permissions and no local divergence upgrade smoothly in place without a redundant confirmation modal.
     - `ctx.plugins.exportPackage(pluginId, { save? })` (or `{ pluginId, save? }`): Packages the target installed plugin's code root into a sanitized `.zip` archive (`{ pluginId, version, fileName, zipBase64, sizeBytes, saved? }`, `20 MB` cap), automatically excluding `.git`, `node_modules`, `.DS_Store`, `.env` / `.env.*` (keeping `.env.example`), and out-of-root symlinks while never reading `~/.kimi-code/plugin-data/<id>` or `ui-secrets.json`. Passing `{ save: true }` opens the native Save As flow immediately.

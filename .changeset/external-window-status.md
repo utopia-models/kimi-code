@@ -3,4 +3,4 @@
 "@moonshot-ai/kimi-code-sdk": patch
 ---
 
-Report external context windows separately from cumulative token usage and surface native compaction in KAP agent status.
+Remove sandbox dynamic provider REST and bridge endpoints, start eligible local Node plugin backends on server boot and governance updates, broadcast plugin runtime diagnostics, and report external agent context windows and compaction status.
