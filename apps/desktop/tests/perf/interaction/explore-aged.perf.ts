@@ -1,4 +1,5 @@
 // Temporary: somebody who has used the app for months opens it, looks for an old session and goes on working.
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 
 import { KapProcess } from '@moonshot-ai/testkit/kap';
@@ -19,7 +20,9 @@ import { embeddedServer, withPackagedApp } from './packaged';
 
 const levels = (process.env['EXPLORE_LEVELS'] || '0,1000,9600').split(',').map(Number);
 const starts = Number(process.env['EXPLORE_STARTS'] || '3');
-const env = { KIMI_CODE_PERSISTENCE_MINIDB_READMODEL: undefined };
+const hook = process.env['FSHOOK'];
+const env: Record<string, string | undefined> = { KIMI_CODE_PERSISTENCE_MINIDB_READMODEL: undefined, ...(hook ? { FSLOG: process.env['FSLOG'], NODE_OPTIONS: `--import=${hook}` } : {}) };
+const mark = (name: string) => { if (hook) appendFileSync(process.env['FSLOG']!, `${JSON.stringify([Date.now(), 'MARK', name])}\n`); };
 const ready = 'Ready for changes.';
 
 interface Old { title: string; text: string }
@@ -87,12 +90,22 @@ async function usePage(page: Page, { model }: Workload, ids: Templates, old: Old
   await input(page).click();
   await page.keyboard.insertText(prompt);
   await pause(300);
+  const cdp = process.env['EXPLORE_PROFILE'] ? await page.context().newCDPSession(page) : undefined;
+  if (cdp) { await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env['EXPLORE_THROTTLE'] || 1) }); await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 200 }); await cdp.send('Profiler.start'); }
+  const profile = async (name: string) => { if (cdp) writeFileSync(`${process.env['EXPLORE_PROFILE']}-${asked}-${name}.cpuprofile`, JSON.stringify((await cdp.send('Profiler.stop')).profile)); };
+  mark('send');
   const sent = performance.now();
   await page.keyboard.press('Enter');
   await page.locator('.panes.chat-scroll').getByText(prompt, { exact: true }).last().waitFor();
   row['sent'] = Math.round(performance.now() - sent);
+  mark(`sent ${row['sent']}`);
+  await profile('sent');
+  await cdp?.send('Profiler.start');
   await page.getByText(answered, { exact: true }).last().waitFor();
   row['answered'] = Math.round(performance.now() - sent);
+  mark(`answered ${row['answered']}`);
+  await profile('answered');
+  await cdp?.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   row['typing'] = await type(page);
   await pause(1000);
   row['memory'] = await memory(page, extra.app, extra.pid);

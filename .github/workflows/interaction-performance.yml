@@ -78,7 +78,7 @@ jobs:
           PERF_CANDIDATE_ENTRY: ${{ steps.installed.outputs.candidate || steps.npm.outputs.candidate }}
           PERF_SAMPLES_DIR: ${{ runner.temp }}/explore
         run: |
-          file=explore.perf.ts; [[ $KIND == terminal ]] && file=explore-terminal.perf.ts; [[ $EXPLORE_PART == aged ]] && file=explore-aged.perf.ts
+          file=explore.perf.ts; [[ $KIND == terminal ]] && file=explore-terminal.perf.ts; [[ $EXPLORE_PART == aged ]] && file=explore-aged.perf.ts; [[ $EXPLORE_PART == list ]] && file=explore-list.perf.ts
           run=(pnpm exec vitest run --config apps/desktop/tests/perf/interaction/vitest.config.ts "$file")
           if [[ $RUNNER_OS == Linux ]]; then xvfb-run -a "${run[@]}"; else "${run[@]}"; fi
       - if: always()
