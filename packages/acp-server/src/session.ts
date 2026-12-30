@@ -278,6 +278,7 @@ export class AcpSession {
   private modeChange?: Promise<void>;
   private skills: readonly SkillSummary[] = [];
   private driver: TurnDriver | undefined;
+  private promptLaunchPending = false;
   private readonly agentStartedTurnIds = new Set<number>();
   private readonly notifyTurnCandidates = new Set<number>();
   private readonly finishedCalls = new Map<string, SessionNotification>();
@@ -893,6 +894,25 @@ export class AcpSession {
     availableCommands: readonly AvailableCommand[],
     args: string,
   ): Promise<PromptResponse> {
+    const command = args.trim().toLowerCase();
+    const action = command.split(/\s/, 1)[0] ?? '';
+    const startsGoal = name === 'goal' && !['', 'status', 'pause', 'resume', 'clear', 'cancel'].includes(action);
+    const startsSwarm = name === 'swarm' && command !== '' && command !== 'on' && command !== 'off';
+    if (!startsGoal && !startsSwarm) return this.driveBuiltinCommandReserved(name, availableCommands, args);
+    this.assertNoUnansweredPrompt();
+    this.promptLaunchPending = true;
+    try {
+      return await this.driveBuiltinCommandReserved(name, availableCommands, args);
+    } finally {
+      this.promptLaunchPending = false;
+    }
+  }
+
+  private async driveBuiltinCommandReserved(
+    name: Exclude<AcpBuiltinSlashCommandName, 'compact'>,
+    availableCommands: readonly AvailableCommand[],
+    args: string,
+  ): Promise<PromptResponse> {
     let result: Awaited<ReturnType<typeof runBuiltinSlashCommand>>;
     try {
       result = await runBuiltinSlashCommand(
@@ -1012,7 +1032,7 @@ export class AcpSession {
   }
 
   private assertNoUnansweredPrompt(): void {
-    if (this.driver !== undefined && !this.driver.settled) throw busy();
+    if (this.promptLaunchPending || (this.driver !== undefined && !this.driver.settled)) throw busy();
   }
 
   private driveTurn(input: readonly ContentPart[]): Promise<PromptResponse> {
@@ -1669,7 +1689,7 @@ export class AcpSession {
   }
 
   private hasRunningTurn(): boolean {
-    return this.agentStartedTurnIds.size > 0 || (this.driver !== undefined && !this.driver.settled);
+    return this.promptLaunchPending || this.agentStartedTurnIds.size > 0 || (this.driver !== undefined && !this.driver.settled);
   }
 
   private emitLocalChunk(text: string): void {

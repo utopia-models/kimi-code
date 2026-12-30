@@ -652,3 +652,21 @@ test('dispatches native goal and swarm controls over ACP', T, async ({ openEdito
   expect(swarmSession.shownTexts().join('\n')).toContain('Swarm task complete.');
   expect(model.requests('main').at(-1)?.texts('user').join('\n')).toContain('Check the result.');
 });
+
+test('rejects goal and swarm launches without orphaning an active prompt', T, async ({ openEditor, model }) => {
+  const editor = await openEditor(YOLO);
+  const session = await editor.openSession();
+  model.script(held('ordinary-turn', say('Original prompt complete.')));
+  const running = session.prompt('Finish the original prompt.');
+  await model.hold('ordinary-turn').reached();
+
+  for (const command of ['/goal A new objective', '/swarm A new task']) {
+    await expect(session.prompt(command)).rejects.toThrow(/turn\.agent_busy/);
+  }
+  expect(session.shownTexts().join('\n')).not.toContain('Goal active: A new objective');
+  expect(session.shownTexts().join('\n')).not.toContain('Swarm task started: A new task');
+
+  model.hold('ordinary-turn').release();
+  expect(await running).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts()).toContain('Original prompt complete.');
+});
