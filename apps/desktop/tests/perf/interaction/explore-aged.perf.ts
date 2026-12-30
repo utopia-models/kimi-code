@@ -176,7 +176,7 @@ async function explore() {
       const mine = olds.find(item => basename(item.root) === basename(home.workspace));
       const old: Old = surface === 'terminal'
         ? (mine ? { title: mine.title, text: ready } : { title: 'Review exports', text: lastLine })
-        : { title: olds[0]?.title ?? 'First steps in docs', text: ready };
+        : { title: olds[0]?.title ?? 'First steps in docs', text: olds[0] ? answered : ready };
       const size = await weigh(home.dataDir);
       await save({ surface, level, prepared: Math.round((performance.now() - began) / 1000), ...size, old: old.title });
       for (const [side, entry] of level === 1000 ? sides : sides.toReversed()) {

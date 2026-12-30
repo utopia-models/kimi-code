@@ -52,13 +52,15 @@ export async function embeddedServer({ page }: PackagedApp, workspace: string) {
   const health = `${origin}/api/v1/healthz`;
   // Since 1.9.0 the server is a process of its own, and the window can be ready a moment before it.
   await until('the server of the window', () => page.evaluate(url => fetch(url).then(response => response.ok, () => false), health), { timeoutMs: TIMEOUTS.server });
-  const [request] = await Promise.all([
-    page.waitForRequest(item => item.url() === health),
-    page.evaluate(url => fetch(url).then(response => response.text()), health),
-  ]);
-  const { authorization = '' } = await request.allHeaders();
-  const token = authorization.replace(/^Bearer /, '');
-  if (!token) throw new Error('The request of the window carries no secret');
+  // It answers before the app starts to add the secret, so the first requests can go out without one.
+  const token = await until('a request of the window with the secret', async () => {
+    const [request] = await Promise.all([
+      page.waitForRequest(item => item.url() === health),
+      page.evaluate(url => fetch(url).then(response => response.text()), health),
+    ]);
+    const { authorization = '' } = await request.allHeaders();
+    return authorization.replace(/^Bearer /, '') || undefined;
+  }, { timeoutMs: TIMEOUTS.server });
   return new KapClient({ origin: () => origin, token: () => token }, { workspace });
 }
 
