@@ -106,6 +106,8 @@ async function use(entry: string, workload: Workload, ids: Ids, long: boolean) {
       await app.clear();
       row[`${name}Up`] = await app.wheel(64, 100);
       row[`${name}Down`] = await app.wheel(65, 160, text);
+      app.write('\u001B[1;5F');
+      await pause(500);
       const thinking = beforeAnswering.match(/[\S\s]{1,24}/g)!;
       const reply = `First words.\n\n${answer(90, 91)}\n\n${answer(91, 92)}\n\n${answer(92, 93)}\n\nStreamed to the end.`;
       model.script(paced(25, think(thinking, say(reply.match(/[\S\s]{1,12}/g)!))));
@@ -137,8 +139,9 @@ async function use(entry: string, workload: Workload, ids: Ids, long: boolean) {
           const asked = performance.now();
           app.write('\r');
           const answered = Math.round(await app.has(`Terminal ${cycle}.`) - asked);
+          const sent = model.requests('main').at(-1)!;
           await pause(600);
-          history.push({ answered, ...(cycle % 5 === 4 || cycle === 0 ? { memory: await app.memory() } : {}) });
+          history.push({ answered, dispatch: Math.round(sent.receivedAt - asked), at: Math.round(asked - app.began), ...(cycle % 5 === 4 ? { memory: await app.memory() } : {}) });
         }
         row['cycles'] = history;
         row['afterTyping'] = await app.type('check the layout again');
@@ -172,13 +175,18 @@ async function use(entry: string, workload: Workload, ids: Ids, long: boolean) {
 }
 
 it('uses long conversations in the terminal', async () => {
+  try { await explore(); } catch (error) { if ((error as Error).name !== 'FakeModelVerificationError') throw error; }
+}, 60 * 60_000);
+
+async function explore() {
   const reference = process.env['PERF_REFERENCE_ENTRY'];
   const sides = [...(reference ? [['reference', reference]] : []), ['candidate', process.env['PERF_CANDIDATE_ENTRY'] || current]] as [string, string][];
   await withWorkload('', async workload => {
     const { home, model } = workload;
     const server = await KapProcess.start({ home, command: { entry: sides[0]![1] }, fetchStubs: offlineStubs() });
     let ids: Ids;
-    try { ids = await seedAll(server, model, home.workspace); } finally { await server.close(); }
+    try { process.env['EXPLORE_BUSY'] = '0';
+      ids = await seedAll(server, model, home.workspace); } finally { await server.close(); }
     const restore = await keepData(workload);
     for (let round = 0; round < rounds; round++) {
       for (const [side, entry] of round % 2 ? sides.toReversed() : sides) {
@@ -187,4 +195,4 @@ it('uses long conversations in the terminal', async () => {
       }
     }
   });
-}, 60 * 60_000);
+}

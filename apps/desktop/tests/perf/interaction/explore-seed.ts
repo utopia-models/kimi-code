@@ -16,7 +16,7 @@ export const answer = (turn: number, turns: number) => [1, 2, 3].map(i => `### P
   + `\n\n${turn === turns ? deepEnd : `Part ${turn} is done.`}`;
 
 /** The shape of a day of agent work: every prompt leads to many steps, with reads, searches, edits and commands. */
-async function holdDeep(server: KapClient, model: FakeModel, workspace: string, id: string, turns = 40, tokens = 760_000) {
+export async function holdDeep(server: KapClient, model: FakeModel, workspace: string, id: string, turns = 40, tokens = 760_000, name = 'exports') {
   const names = ['exports', 'editor', 'session', 'layout'];
   const lines = 4000;
   await Promise.all(names.map(name => writeFile(join(workspace, `${name}.ts`), Array.from({ length: lines }, (_, i) => `export const ${name}Setting${i + 1} = { name: 'setting ${i + 1}', enabled: ${i % 3 === 0}, order: ${i + 1} };`).join('\n'))));
@@ -36,20 +36,22 @@ async function holdDeep(server: KapClient, model: FakeModel, workspace: string, 
       think(beforeAnswering, bash({ command: `for i in $(seq 1 60); do echo "src/file$i.ts: no problems"; done`, description: 'Check the types' })),
       think(beforeAnswering, say(answer(turn, turns))),
     ];
-    model.script(...steps);
-    const content: KapContentPart[] = [{ type: 'text', text: `Work on part ${turn} of the exports` }];
+    if (name === 'exports') model.script(...steps);
+    else model.scriptFor(`Work on part 1 of the ${name}`, ...steps);
+    const content: KapContentPart[] = [{ type: 'text', text: `Work on part ${turn} of the ${name}` }];
     if (turn % 8 === 0) content.push({ type: 'image', source: { kind: 'base64', media_type: 'image/png', data: image.toString('base64') } });
     await server.prompt(id, content, { permissionMode: 'yolo' });
     const end = await server.waitIdle(id, { timeoutMs: 120_000 });
-    const spent = model.requests('main').at(-1)!.usage;
-    if (turn % 10 === 0) process.stdout.write(`${`deep turn ${turn}: ${JSON.stringify(spent)}, ${model.requests('main').at(-1)!.rawBody?.length ?? ''} bytes`}\n`);
+    const spent = model.requests('main').at(-1)?.usage;
+    if (turn % 10 === 0 && name === 'exports') process.stdout.write(`${`deep turn ${turn}: ${JSON.stringify(spent)}, ${model.requests('main').at(-1)!.rawBody?.length ?? ''} bytes`}\n`);
     if (end.last_turn_outcome !== 'completed') throw new Error(`Turn ${turn} did not complete ${JSON.stringify(end)} ${JSON.stringify(spent)}`);
   }
+  if (name !== 'exports') return 0;
   const { input: fresh, cacheRead } = model.requests('main').at(-1)!.usage!;
   return fresh + cacheRead;
 }
 
-export interface Ids { long: string; deep: string; small: string }
+export interface Ids { long: string; deep: string; small: string; busy: string[] }
 
 export async function seedAll(server: KapClient, model: FakeModel, workspace: string): Promise<Ids> {
   const small = (await server.createSession({ title: 'Next steps' })).id;
@@ -62,7 +64,13 @@ export async function seedAll(server: KapClient, model: FakeModel, workspace: st
   const start = performance.now();
   const second = await holdDeep(server, model, workspace, deep);
   process.stdout.write(`${`long ${first} tokens, deep ${second} tokens, deep took ${Math.round((performance.now() - start) / 1000)} s, ${model.requests('main').length} requests`}\n`);
-  return { small, long, deep };
+  const busy = [];
+  for (let i = 0; i < Number(process.env['EXPLORE_BUSY'] ?? '6'); i++) {
+    const { id } = await server.createSession({ title: `Busy task ${i}` });
+    await holdDeep(server, model, workspace, id, 10, 190_000, `task ${i}`);
+    busy.push(id);
+  }
+  return { small, long, deep, busy };
 }
 
 export async function save(row: unknown) {

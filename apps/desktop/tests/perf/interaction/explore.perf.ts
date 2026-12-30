@@ -1,5 +1,6 @@
 // Temporary: everyday steps in very long conversations, absolute values and two versions side by side.
-import { paced, say, think, type FakeModel } from '@moonshot-ai/testkit/model';
+import type { KapClient } from '@moonshot-ai/testkit/kap';
+import { bash, batch, grep, paced, read, say, think, type FakeModel } from '@moonshot-ai/testkit/model';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { it } from 'vitest';
 
@@ -61,7 +62,7 @@ async function quiet(page: Page, from: number) {
 }
 
 /** From the click until the text is drawn, all read in the page, and until the page has been smooth for a while. */
-async function visit(page: Page, id: string, text: string) {
+async function visit(page: Page, id: string, text: string, wait = 1) {
   const row = page.locator(`[data-session-id="${id}"] .t`).first();
   await row.waitFor();
   await page.evaluate(wanted => {
@@ -85,7 +86,8 @@ async function visit(page: Page, id: string, text: string) {
   await row.click();
   await page.waitForFunction(() => (window as unknown as { visiting: { shown: number } }).visiting.shown > 0, undefined, { timeout: 60_000 });
   const { clicked, shown } = await page.evaluate(() => (window as unknown as { visiting: { clicked: number; shown: number } }).visiting);
-  const settled = await quiet(page, clicked);
+  if (!wait) await pause(700);
+  const settled = wait ? await quiet(page, clicked) : 0;
   return { shown: Math.round(shown - clicked), settled, longest: (await still(page, clicked)).longest };
 }
 
@@ -133,9 +135,49 @@ async function type(page: Page) {
 }
 
 
-async function use(page: Page, model: FakeModel, ids: Ids, extra: { app?: ElectronApplication; pid?: number; long: boolean }) {
+/** Several sessions work at once, as people with many tasks have it, while one is read and written in. */
+async function busy(page: Page, model: FakeModel, server: KapClient, ids: Ids) {
+  const row: Record<string, unknown> = {};
+  await visit(page, ids.deep, deepEnd);
+  row['before'] = { typing: await type(page), up: await wheel(page, -240, 60), down: await wheel(page, 400, 60) };
+  const before = model.requests().length;
+  for (const [i, id] of ids.busy.entries()) {
+    const words = beforeAnswering.match(/[\S\s]{1,24}/g)!;
+    const steps = Array.from({ length: 40 }, (_, step) => [
+      paced(25, think(words, batch(say(`Busy ${i} step ${step}: `.concat(answer(step, 0)).match(/[\S\s]{1,16}/g)!.slice(0, 60)), read({ path: 'editor.ts', line_offset: 1 + step * 30, n_lines: 60 }), grep({ pattern: `order: ${step}[0-9] `, path: 'exports.ts', output_mode: 'content' })))),
+      paced(25, think(words, bash({ command: `for i in $(seq 1 30); do echo "busy ${i} step ${step} line $i"; done`, description: `Busy ${i} check ${step}` }))),
+    ]).flat();
+    model.scriptFor(`Work on part 1 of the task ${i}`, ...steps, say(`Busy ${i} is done.`));
+    await server.prompt(id, `Keep going with task ${i}`, { permissionMode: 'yolo' });
+  }
+  await pause(3000);
+  const from = await now(page);
+  row['typing'] = [await type(page), await type(page), await type(page)];
+  row['up'] = await wheel(page, -240, 60);
+  row['down'] = await wheel(page, 400, 60);
+  const visits = [];
+  for (const [i, id] of [...ids.busy.entries(), ...ids.busy.entries()]) visits.push(await visit(page, id, `Busy ${i}`, 0));
+  row['visits'] = visits;
+  row['typingInBusy'] = [await type(page), await type(page)];
+  row['upInBusy'] = await wheel(page, -240, 60);
+  row['downInBusy'] = await wheel(page, 400, 60);
+  row['backToDeep'] = await visit(page, ids.deep, deepEnd, 0);
+  const requests = model.requests();
+  row['stillWorking'] = requests.filter(request => request.state === 'streaming').length;
+  row['requests'] = requests.length - before;
+  row['all'] = await still(page, from);
+  for (const id of ids.busy) await server.cancel(id).catch(() => undefined);
+  return row;
+}
+
+async function use(page: Page, model: FakeModel, ids: Ids, extra: { app?: ElectronApplication; pid?: number; long: boolean; server?: KapClient }) {
   const row: Record<string, unknown> = {};
   await watch(page);
+  const more = page.getByText('Show more', { exact: true }).first();
+  await pause(1500);
+  if (await more.isVisible()) await more.click();
+  if (extra.server) row['busy'] = await busy(page, model, extra.server, ids);
+  if (process.env['EXPLORE_PART'] === 'busy') return row;
   await page.getByText('Next steps', { exact: true }).first().waitFor();
   row['smallCold'] = await visit(page, ids.small, 'Ready for changes.');
   row['memoryStart'] = await memory(page, extra.app, extra.pid);
@@ -197,6 +239,10 @@ async function use(page: Page, model: FakeModel, ids: Ids, extra: { app?: Electr
 }
 
 it('uses long conversations', async () => {
+  try { await explore(); } catch (error) { if ((error as Error).name !== 'FakeModelVerificationError') throw error; }
+}, 60 * 60_000);
+
+async function explore() {
   const reference = process.env['PERF_REFERENCE_ENTRY'];
   const candidate = process.env['PERF_CANDIDATE_ENTRY'];
   if (process.env['PERF_SURFACE'] === 'packaged') {
@@ -214,7 +260,7 @@ it('uses long conversations', async () => {
             await page.getByText('Next steps', { exact: true }).first().waitFor();
             const start = Math.round(performance.now() - started);
             if (round === 0) { await watch(page); await visit(page, ids!.deep, deepEnd); return; }
-            await save({ side, round, start, ...await use(page, model, ids!, { app, long: round === rounds }) });
+            await save({ side, round, start, ...await use(page, model, ids!, { app, long: round === rounds, server: await embeddedServer({ app, page, started }, home.workspace) }) });
           });
         }
       }
@@ -225,7 +271,7 @@ it('uses long conversations', async () => {
     await withSession(entry, async session => {
       const ids = await seedAll(session.server, session.model, session.home.workspace);
       await session.server.restart();
-      await withRenderer(session, async page => save({ side, ...await use(page, session.model, ids, { pid: session.server.pid, long: true }) }));
+      await withRenderer(session, async page => save({ side, ...await use(page, session.model, ids, { pid: session.server.pid, long: true, server: session.server }) }));
     });
   }
-}, 60 * 60_000);
+}

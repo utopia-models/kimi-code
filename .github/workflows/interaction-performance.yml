@@ -13,6 +13,9 @@ on:
       cycles:
         type: string
         default: '20'
+      part:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -34,6 +37,7 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=${{ startsWith(matrix.os, 'macos') && '4096' || '6144' }}
       EXPLORE_ROUNDS: ${{ inputs.rounds }}
       EXPLORE_CYCLES: ${{ inputs.cycles }}
+      EXPLORE_PART: ${{ inputs.part }}
       KIND: ${{ matrix.kind }}
       TRACE: ${{ matrix.trace }}
     steps:
@@ -63,7 +67,7 @@ jobs:
             echo "${side%%:*}=$entry" >> "$GITHUB_OUTPUT"
           done
       - if: matrix.kind == 'web'
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm --filter @moonshot-ai/e2e exec playwright install chromium --only-shell
       - name: Use them
         env:
           PERF_MODE: smoke
