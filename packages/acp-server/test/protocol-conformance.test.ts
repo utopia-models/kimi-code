@@ -636,7 +636,7 @@ test('dispatches native goal and swarm controls over ACP', T, async ({ openEdito
 
   model.script(updateGoal('complete'), say('Goal complete.'));
   expect(await session.prompt('/goal Prove the real output.')).toEqual({ stopReason: 'end_turn' });
-  expect(session.shownTexts().join('\n')).toContain('Goal active: Prove the real output.');
+  expect(session.shownTexts().join('\n')).not.toContain('Goal active: Prove the real output.');
   expect(await session.prompt('/goal status')).toEqual({ stopReason: 'end_turn' });
   expect(session.shownTexts().at(-1)).toBe('No goal set.');
 
@@ -648,7 +648,7 @@ test('dispatches native goal and swarm controls over ACP', T, async ({ openEdito
   const swarmSession = await editor.openSession();
   model.script(say('Swarm task complete.'));
   expect(await swarmSession.prompt('/swarm Check the result.')).toEqual({ stopReason: 'end_turn' });
-  expect(swarmSession.shownTexts().join('\n')).toContain('Swarm task started: Check the result.');
+  expect(swarmSession.shownTexts().join('\n')).not.toContain('Swarm task started: Check the result.');
   expect(swarmSession.shownTexts().join('\n')).toContain('Swarm task complete.');
   expect(model.requests('main').at(-1)?.texts('user').join('\n')).toContain('Check the result.');
 });
@@ -688,6 +688,8 @@ test('cancels a reserved goal or swarm launch before its model turn starts', T, 
     const starting = session.prompt(command);
     session.cancel();
     expect(await starting).toEqual({ stopReason: 'cancelled' });
+    expect(session.shownTexts()).not.toContain('Goal active: Cancel this launch');
+    expect(session.shownTexts()).not.toContain('Swarm task started: Cancel this launch');
     expect(model.requests('main').map((request) => request.texts('user').join('\n'))).not.toContainEqual(
       expect.stringContaining('Cancel this launch'),
     );

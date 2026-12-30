@@ -941,6 +941,26 @@ export class AcpSession {
       result = builtinCommandFailure(name, error);
     }
     const text = typeof result === 'string' ? result : result.text;
+    const objective = typeof result === 'string' ? undefined : result.startObjective;
+    const cancelLaunch = async (): Promise<PromptResponse> => {
+      const rollback = name === 'goal'
+        ? this.agent.pauseGoal()
+        : this.agent.setSwarmMode(false, 'task');
+      await rollback.catch((error: unknown) => {
+        log.warn('acp: cancelled launch cleanup failed', {
+          sessionId: this.sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      return { stopReason: 'cancelled' };
+    };
+    if (objective !== undefined) {
+      if (this.promptLaunchCancelled) return cancelLaunch();
+      const promptId = randomUUID();
+      return this.driveLaunch(promptId, () =>
+        this.agent.prompt({ input: [{ type: 'text', text: objective }], promptId }),
+      );
+    }
     await this.conn.sessionUpdate(this.localMessage(text));
     const action = args.trim().toLowerCase();
     const lifecycleSucceeded =
@@ -948,25 +968,6 @@ export class AcpSession {
       (['clear', 'cancel'].includes(action) && text === 'Goal cleared.');
     if (name === 'goal' && lifecycleSucceeded && this.hasRunningTurn()) {
       await this.agent.cancel();
-    }
-    if (typeof result !== 'string' && result.startObjective !== undefined) {
-      if (this.promptLaunchCancelled) {
-        const rollback = name === 'goal'
-          ? this.agent.pauseGoal()
-          : this.agent.setSwarmMode(false, 'task');
-        await rollback.catch((error: unknown) => {
-          log.warn('acp: cancelled launch cleanup failed', {
-            sessionId: this.sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-        return { stopReason: 'cancelled' };
-      }
-      const objective = result.startObjective;
-      const promptId = randomUUID();
-      return this.driveLaunch(promptId, () =>
-        this.agent.prompt({ input: [{ type: 'text', text: objective }], promptId }),
-      );
     }
     return { stopReason: 'end_turn' };
   }
