@@ -2,10 +2,12 @@
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { writeKimiConfig } from '@moonshot-ai/testkit/fixtures';
 import type { KapClient, KapContentPart } from '@moonshot-ai/testkit/kap';
-import { bash, batch, edit, grep, read, say, think, type FakeModel, type ScriptedStep } from '@moonshot-ai/testkit/model';
+import { bash, batch, createFakeModel, edit, fakeModelConfig, grep, read, say, think, type FakeModel, type ScriptedStep } from '@moonshot-ai/testkit/model';
 
 import { beforeAnswering, holdConversation } from './conversation';
+import type { Workload } from './fixture';
 import { screenshot } from './images';
 
 const out = process.env['PERF_SAMPLES_DIR'];
@@ -80,3 +82,12 @@ export async function save(row: unknown) {
   await appendFile(join(out, 'explore.jsonl'), `${JSON.stringify(row)}\n`);
 }
 
+
+/** Seeds with a model of its own, so that the test does not keep a gigabyte of requests while it measures. */
+export async function seedApart(workload: Workload, run: (model: FakeModel) => Promise<Ids>) {
+  const use = (model: FakeModel) => writeKimiConfig(workload.home.dataDir, { ...fakeModelConfig(model), promptPrediction: { enabled: false } });
+  const model = createFakeModel();
+  await model.listen();
+  await use(model);
+  try { return await run(model); } finally { await model.close(); await use(workload.model); }
+}

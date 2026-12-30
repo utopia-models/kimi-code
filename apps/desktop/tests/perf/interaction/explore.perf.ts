@@ -6,7 +6,7 @@ import { it } from 'vitest';
 
 import { input, withRenderer } from './browser';
 import { beforeAnswering, lastLine } from './conversation';
-import { answer, deepEnd, pause, save, seedAll, type Ids } from './explore-seed';
+import { answer, deepEnd, pause, save, seedAll, seedApart, type Ids } from './explore-seed';
 import { current, withSession, withWorkload, type Workload } from './fixture';
 import { embeddedServer, keepData, withPackagedApp } from './packaged';
 import { resources } from './resources';
@@ -244,8 +244,12 @@ async function use(page: Page, model: FakeModel, ids: Ids, extra: { app?: Electr
 }
 
 it('uses long conversations', async () => {
-  try { await explore(); } catch (error) { if ((error as Error).name !== 'FakeModelVerificationError') throw error; }
+  await ignoreCache(explore);
 }, 60 * 60_000);
+
+async function ignoreCache(run: () => Promise<void>) {
+  try { await run(); } catch (error) { if ((error as Error).name !== 'FakeModelVerificationError') throw error; }
+}
 
 async function explore() {
   const reference = process.env['PERF_REFERENCE_ENTRY'];
@@ -254,9 +258,10 @@ async function explore() {
     await withWorkload('', async workload => {
       const { home, model } = workload as Workload;
       let ids: Ids | undefined;
-      await withPackagedApp(reference!, workload, 'profile-seed', async packaged => {
-        ids = await seedAll(await embeddedServer(packaged, home.workspace), model, home.workspace);
-      });
+      await seedApart(workload, seeding => withPackagedApp(reference!, workload, 'profile-seed', async packaged => {
+        ids = await seedAll(await embeddedServer(packaged, home.workspace), seeding, home.workspace);
+        return ids;
+      }));
       const restore = await keepData(workload);
       for (let round = 0; round <= rounds; round++) {
         for (const side of round % 2 ? ['candidate', 'reference'] as const : ['reference', 'candidate'] as const) {
@@ -273,10 +278,13 @@ async function explore() {
     return;
   }
   for (const [side, entry] of [['candidate', candidate || current], ...(reference ? [['reference', reference]] : [])] as [string, string][]) {
-    await withSession(entry, async session => {
-      const ids = await seedAll(session.server, session.model, session.home.workspace);
+    await ignoreCache(() => withSession(entry, async session => {
+      const ids = await seedApart(session, async seeding => {
+        await session.server.restart();
+        return seedAll(session.server, seeding, session.home.workspace);
+      });
       await session.server.restart();
       await withRenderer(session, async page => save({ side, ...await use(page, session.model, ids, { pid: session.server.pid, long: true, server: session.server }) }));
-    });
+    }));
   }
 }

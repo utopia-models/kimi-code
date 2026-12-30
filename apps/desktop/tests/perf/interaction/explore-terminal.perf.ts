@@ -12,7 +12,7 @@ import { it } from 'vitest';
 import { offlineStubs } from '../../../../../tests/e2e/surfaces/offline';
 
 import { beforeAnswering, lastLine } from './conversation';
-import { answer, deepEnd, pause, save, seedAll, type Ids } from './explore-seed';
+import { answer, deepEnd, pause, save, seedAll, seedApart, type Ids } from './explore-seed';
 import { current, withWorkload, type Workload } from './fixture';
 import { keepData } from './packaged';
 import { resources } from './resources';
@@ -190,11 +190,12 @@ async function explore() {
   const reference = process.env['PERF_REFERENCE_ENTRY'];
   const sides = [...(reference ? [['reference', reference]] : []), ['candidate', process.env['PERF_CANDIDATE_ENTRY'] || current]] as [string, string][];
   await withWorkload('', async workload => {
-    const { home, model } = workload;
-    const server = await KapProcess.start({ home, command: { entry: sides[0]![1] }, fetchStubs: offlineStubs() });
-    let ids: Ids;
-    try { process.env['EXPLORE_BUSY'] = '0';
-      ids = await seedAll(server, model, home.workspace); } finally { await server.close(); }
+    const { home } = workload;
+    process.env['EXPLORE_BUSY'] = '0';
+    const ids = await seedApart(workload, async seeding => {
+      const server = await KapProcess.start({ home, command: { entry: sides[0]![1] }, fetchStubs: offlineStubs() });
+      try { return await seedAll(server, seeding, home.workspace); } finally { await server.close(); }
+    });
     const restore = await keepData(workload);
     for (let round = 0; round < rounds; round++) {
       for (const [side, entry] of round % 2 ? sides.toReversed() : sides) {
