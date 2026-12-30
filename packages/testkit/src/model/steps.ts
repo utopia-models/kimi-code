@@ -196,7 +196,7 @@ export interface ChatChunksOptions {
 
 export function chatChunks(deltas: readonly Readonly<Record<string, unknown>>[], { finish, error }: ChatChunksOptions): RawStep {
   const chunk = (delta: Readonly<Record<string, unknown>>, finishReason: string | null, rest: object = {}): string =>
-    sseData({ id: 'testkit-gateway', object: 'chat.completion.chunk', created: 0, model: 'testkit-model', choices: [{ index: 0, delta, finish_reason: finishReason }], ...rest });
+    sseData({ id: 'testkit-gateway', object: 'chat.completion.chunk', created: 0, model: 'k3.1-pro', choices: [{ index: 0, delta, finish_reason: finishReason }], ...rest });
   return {
     ...rawResponse({
       chunks: [': PROCESSING\n\n', chunk({ role: 'assistant', content: '' }, null), ...deltas.map((delta) => chunk(delta, null)), chunk({ content: '' }, finish, error === undefined ? {} : { error }), 'data: [DONE]\n\n'],

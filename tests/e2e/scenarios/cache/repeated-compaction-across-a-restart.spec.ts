@@ -11,7 +11,7 @@ for (const size of [131_072, 262_144]) {
     {
       workspace: files,
       config: {
-        models: { testkit: { provider: 'testkit', model: 'testkit-model', maxContextSize: size } },
+        models: { testkit: { provider: 'testkit', model: 'k3.1-pro', maxContextSize: size } },
         loopControl: { compaction_trigger_ratio: 0.5 },
       },
     },

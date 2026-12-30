@@ -27,12 +27,12 @@ scenario(
     await product.waitIdle();
     await product.expectReply('It ships on Monday.');
 
-    await product.switchModel('testkit-model');
+    await product.switchModel('k3.1-pro');
     await product.send('Record the plan.');
     await product.waitIdle();
     await product.expectReply('I will note the date.');
     const requests = model.requests('main');
-    expect(requests.map((request) => request.view.model), '先用默认模型，切到新服务商连续问两次，再切回默认模型').toEqual(['testkit-model', 'release-model', 'release-model', 'testkit-model']);
+    expect(requests.map((request) => request.view.model), '先用默认模型，切到新服务商连续问两次，再切回默认模型').toEqual(['k3.1-pro', 'release-model', 'release-model', 'k3.1-pro']);
     expect(requests.map((request) => request.headers['x-workspace-tag']), '只有发给新服务商的两次对话请求带它的自定义头').toEqual([undefined, 'release-team', 'release-team', undefined]);
     expect(requests.flatMap(deviceHeaderNames), '自定义地址上的 Kimi 和 OpenAI 兼容服务都不应收到设备身份头').toEqual([]);
   },

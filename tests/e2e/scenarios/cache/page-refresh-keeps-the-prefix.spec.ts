@@ -11,7 +11,7 @@ scenario(
       models: {
         testkit: {
           provider: 'testkit',
-          model: 'testkit-model',
+          model: 'k3.1-pro',
           maxContextSize: 262_144,
           capabilities: ['thinking'],
           extra: { support_efforts: ['low', 'high'], default_effort: 'low' },

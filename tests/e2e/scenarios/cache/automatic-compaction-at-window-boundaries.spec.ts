@@ -22,7 +22,7 @@ for (const { size, ratio, reserve, threshold } of windows) {
     {
       workspace: { 'east.txt': 'Eastbound E19\n', 'west.txt': 'Westbound W45\n' },
       config: {
-        models: { testkit: { provider: 'testkit', model: 'testkit-model', maxContextSize: size } },
+        models: { testkit: { provider: 'testkit', model: 'k3.1-pro', maxContextSize: size } },
         loopControl: {
           compaction_trigger_ratio: ratio,
           ...(reserve === undefined ? {} : { reserved_context_size: reserve }),

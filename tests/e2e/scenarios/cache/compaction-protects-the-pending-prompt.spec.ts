@@ -4,7 +4,7 @@ import { expect, expectSummary, scenario } from '../../support/scenario';
 
 scenario(
   'keeps a pending correction outside both summary attempts when a nearly full window truncates the first summary',
-  { config: { models: { testkit: { provider: 'testkit', model: 'testkit-model', maxContextSize: 131_072 } } } },
+  { config: { models: { testkit: { provider: 'testkit', model: 'k3.1-pro', maxContextSize: 131_072 } } } },
   async ({ product, model }) => {
     const task = 'Prepare a plan for the regional release.';
     const correction = 'Exclude the north coast and keep the inland route.';

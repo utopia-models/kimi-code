@@ -11,7 +11,7 @@ scenario(
       models: {
         testkit: {
           provider: 'testkit',
-          model: 'testkit-model',
+          model: 'k3.1-pro',
           maxContextSize: 262_144,
           capabilities: ['thinking'],
           extra: { support_efforts: ['low', 'high'], default_effort: 'low' },
@@ -42,7 +42,7 @@ scenario(
       { thinking: { type: 'enabled', effort: 'high' } },
       { thinking: { type: 'enabled', effort: 'high' } },
     ]);
-    expect(requests.map((request) => request.view.model), '调整思考强度没有切换模型').toEqual(['testkit-model', 'testkit-model', 'testkit-model']);
+    expect(requests.map((request) => request.view.model), '调整思考强度没有切换模型').toEqual(['k3.1-pro', 'k3.1-pro', 'k3.1-pro']);
     expect(requests.map((request) => request.view.system), '调整思考强度不改系统提示词').toEqual(requests.map(() => requests[0]?.view.system));
     expect(requests.map((request) => request.tools), '调整思考强度不改工具列表').toEqual(requests.map(() => requests[0]?.tools));
     const before = requests[0]?.view.messages ?? [];

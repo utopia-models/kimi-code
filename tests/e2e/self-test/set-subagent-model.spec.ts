@@ -17,7 +17,7 @@ selfTest('setSubagentModel', {
         await product.waitIdle();
         await product.expectReply('Counted.');
         expect(model.requests('subagent').map((request) => request.view.model)).toEqual(['testkit-helper']);
-        expect(model.requests('main').map((request) => request.view.model)).toEqual(['testkit-model', 'testkit-model']);
+        expect(model.requests('main').map((request) => request.view.model)).toEqual(['k3.1-pro', 'k3.1-pro']);
       },
     },
   },
@@ -31,7 +31,7 @@ selfTest('setSubagentModel', {
         await product.send('Count the files with a subagent.');
         await product.waitIdle();
         await product.expectReply('Counted.');
-        expect(model.requests('subagent').map((request) => request.view.model)).toEqual(['testkit-model']);
+        expect(model.requests('subagent').map((request) => request.view.model)).toEqual(['k3.1-pro']);
       },
     },
     'fails for the model subagents already use': {

@@ -113,7 +113,7 @@ export function modelFactories(checks: () => ModelChecks | undefined = () => und
 
 export const { createFakeModel, startFakeModel } = modelFactories();
 
-const DEFAULT_MODELS = ['testkit-model'];
+const DEFAULT_MODELS = ['k3.1-pro'];
 
 export class FakeModelImpl implements FakeModel {
   readonly fetch: typeof fetch;
@@ -514,7 +514,7 @@ export class FakeModelImpl implements FakeModel {
     record.reported(usage);
     const context: EncodeContext = {
       responseId: (step.kind === 'reply' ? step.responseId : undefined) ?? `testkit-${record.index}`,
-      model: record.view.model ?? DEFAULT_MODELS[0] ?? 'testkit-model',
+      model: record.view.model ?? DEFAULT_MODELS[0] ?? 'k3.1-pro',
       usage,
       callId: (callIndex, call) => call.id ?? this.callId(record.index, callIndex),
       asServed: this.options.serviceStreams === true,

@@ -19,7 +19,7 @@ selfTest('switchModelForSession', {
         await terminal.waitIdle();
         await terminal.expectReply('Answered by the first model.');
         await terminal.exit();
-        expect(model.requests('main').map((request) => request.view.model)).toEqual(['testkit-second-model', 'testkit-model']);
+        expect(model.requests('main').map((request) => request.view.model)).toEqual(['testkit-second-model', 'k3.1-pro']);
       },
     },
   },
@@ -31,7 +31,7 @@ selfTest('switchModelForSession', {
         await product.send('Which model answers?');
         await product.waitIdle();
         await product.expectReply('Still the only model.');
-        expect(model.requests('main')[0]?.view.model).toBe('testkit-model');
+        expect(model.requests('main')[0]?.view.model).toBe('k3.1-pro');
       },
     },
   },

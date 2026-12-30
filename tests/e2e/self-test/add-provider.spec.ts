@@ -48,7 +48,7 @@ selfTest('addProvider', {
         await product.send('Who answers?');
         await product.waitIdle();
         await product.expectReply('Still the default model.');
-        expect(model.requests('main')[0]?.view.model).toBe('testkit-model');
+        expect(model.requests('main')[0]?.view.model).toBe('k3.1-pro');
       },
     },
     'fails when the form refuses the provider': {
@@ -58,7 +58,7 @@ selfTest('addProvider', {
         await product.send('Who answers?');
         await product.waitIdle();
         await product.expectReply('Still the default model.');
-        expect(model.requests('main')[0]?.view.model).toBe('testkit-model');
+        expect(model.requests('main')[0]?.view.model).toBe('k3.1-pro');
       },
     },
     'fails while a turn is running': {

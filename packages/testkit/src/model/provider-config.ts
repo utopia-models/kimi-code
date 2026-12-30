@@ -20,7 +20,7 @@ export type FakeModelEndpoint = Pick<FakeModel, 'origin' | 'baseUrl'>;
 export const FAKE_PROVIDER_DEFAULTS = {
   type: 'kimi',
   alias: 'testkit',
-  modelName: 'testkit-model',
+  modelName: 'k3.1-pro',
   maxContextSize: 262_144,
   apiKey: 'sk-testkit',
 } as const;

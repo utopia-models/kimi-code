@@ -25,7 +25,7 @@ scenario(
 
     await product.expectReply('From the large model, thinking a little.');
     const [first, second] = model.requests('main');
-    expect(first?.view.model, '前提：切换前请求使用默认模型').toBe('testkit-model');
+    expect(first?.view.model, '前提：切换前请求使用默认模型').toBe('k3.1-pro');
     expect(second?.view.model, '切换后下一次请求使用所选模型').toBe('testkit-large');
     expect(thinkingOf(first?.body), '前提：切换前的请求关闭思考').toEqual({ type: 'disabled' });
     expect(thinkingOf(second?.body), '切换后请求开启思考并使用 low 强度').toMatchObject({ type: 'enabled', effort: 'low' });

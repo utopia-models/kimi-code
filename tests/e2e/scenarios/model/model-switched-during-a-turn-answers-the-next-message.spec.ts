@@ -25,8 +25,8 @@ scenario(
     await product.waitIdle();
     await product.expectReply('Answered by the second model.');
     expect(model.requests('main').map((request) => [request.view.model, request.state]), '进行中的回合用原来的模型做完，下一条才换').toEqual([
-      ['testkit-model', 'finished'],
-      ['testkit-model', 'finished'],
+      ['k3.1-pro', 'finished'],
+      ['k3.1-pro', 'finished'],
       ['testkit-second-model', 'finished'],
     ]);
 
