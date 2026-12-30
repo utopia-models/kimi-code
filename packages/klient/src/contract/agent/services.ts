@@ -19,6 +19,10 @@ import {
   steerResultSchema,
   steerEntrySchema,
   usageStatusSchema,
+  createGoalInputSchema,
+  goalReasonInputSchema,
+  goalSnapshotSchema,
+  resumeGoalInputSchema,
 } from './schemas.js';
 
 export const agentSkillContract = {
@@ -141,4 +145,17 @@ export const agentTaskContract = {
     input: z.tuple([z.string(), z.number().optional()]),
     output: z.string(),
   },
+} satisfies ServiceContract;
+
+export const agentGoalContract = {
+  createGoal: { input: z.tuple([createGoalInputSchema]), output: goalSnapshotSchema },
+  getGoal: { input: z.tuple([]), output: z.object({ goal: goalSnapshotSchema.nullable() }) },
+  pauseGoal: { input: z.tuple([goalReasonInputSchema.optional()]), output: goalSnapshotSchema },
+  resumeGoal: { input: z.tuple([resumeGoalInputSchema.optional()]), output: goalSnapshotSchema },
+  cancelGoal: { input: z.tuple([goalReasonInputSchema.optional()]), output: goalSnapshotSchema },
+} satisfies ServiceContract;
+
+export const agentSwarmContract = {
+  enter: { input: z.tuple([z.enum(['manual', 'task', 'tool'])]), output: noResult },
+  exit: { input: z.tuple([]), output: noResult },
 } satisfies ServiceContract;

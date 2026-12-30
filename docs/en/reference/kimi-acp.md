@@ -82,6 +82,8 @@ With `@agentclientprotocol/sdk@1.x`, the ACP method set is organized by namespac
 
 - `/compact` returns only once compaction finishes, fails, or is cancelled; `session/cancel` stops it.
 - `/undo [<count>]` withdraws the last (or last `<count>`) messages and everything after them, restoring the to-do list and Plan mode (files, goals, scheduled tasks, and running commands are untouched). Messages from before the latest compaction cannot be withdrawn. ACP cannot remove messages already shown by the client—they disappear after reloading the session.
+- `/goal <objective>` starts a native autonomous goal and launches its first turn. Use `/goal status`, `/goal pause`, `/goal resume`, or `/goal clear` to manage it.
+- `/swarm on` and `/swarm off` control native swarm mode. `/swarm <task>` enables swarm mode and submits the task.
 
 `kimi acp` refreshes the model lists of your providers in the background at startup, without delaying session creation. When this refresh changes a list, open sessions receive a `config_option_update`. To turn it off, set `refresh_on_start = false` under `[model_catalog]` in `config.toml`, or set the environment variable `KIMI_CODE_MODEL_CATALOG_REFRESH_ON_START=0`.
 

@@ -2,6 +2,13 @@ import type { IAgentCommandService } from '@moonshot-ai/agent-core-v2/agent/comm
 import type { IAgentMcpService } from '@moonshot-ai/agent-core-v2/features/mcp/agent/mcp';
 import type { IAgentEnvironmentBindingService } from '@moonshot-ai/agent-core-v2/agent/environmentBinding/environmentBinding';
 import type { IAgentFullCompactionService } from '@moonshot-ai/agent-core-v2/features/compaction/fullCompaction';
+import type {
+  CreateGoalInput,
+  GoalToolResult,
+  IAgentGoalService,
+  ResumeGoalInput,
+  SwarmModeTrigger,
+} from '@moonshot-ai/agent-core-v2';
 
 import type { ISessionTokenCountingService } from '@moonshot-ai/agent-core-v2/features/tokenCounting/session/sessionTokenCounting';
 import type { IAgentPlanService } from '@moonshot-ai/agent-core-v2/features/plan/plan';
@@ -143,6 +150,12 @@ export interface AgentFacade {
   compact(input?: { promptId?: string; instruction?: string }): Promise<AgentCompactResult>;
   cancelCompaction(): Promise<void>;
   compactionSettled(): Promise<void>;
+  createGoal(input: CreateGoalInput): ReturnType<IAgentGoalService['createGoal']>;
+  getGoal(): Promise<GoalToolResult>;
+  pauseGoal(): ReturnType<IAgentGoalService['pauseGoal']>;
+  resumeGoal(input?: ResumeGoalInput): ReturnType<IAgentGoalService['resumeGoal']>;
+  cancelGoal(): ReturnType<IAgentGoalService['cancelGoal']>;
+  setSwarmMode(enabled: boolean, trigger: SwarmModeTrigger): Promise<void>;
 }
 
 export function createAgentFacade(call: ScopedCaller, scope: ScopeRef): AgentFacade {
@@ -230,5 +243,18 @@ export function createAgentFacade(call: ScopedCaller, scope: ScopeRef): AgentFac
       call(scope, 'agentFullCompactionService', 'cancel', []) as Promise<void>,
     compactionSettled: () =>
       call(scope, 'agentFullCompactionService', 'settled', []) as Promise<void>,
+    createGoal: (input) =>
+      call(scope, 'agentGoalService', 'createGoal', [input]) as ReturnType<IAgentGoalService['createGoal']>,
+    getGoal: () => call(scope, 'agentGoalService', 'getGoal', []) as Promise<GoalToolResult>,
+    pauseGoal: () =>
+      call(scope, 'agentGoalService', 'pauseGoal', []) as ReturnType<IAgentGoalService['pauseGoal']>,
+    resumeGoal: (input) =>
+      call(scope, 'agentGoalService', 'resumeGoal', [input]) as ReturnType<IAgentGoalService['resumeGoal']>,
+    cancelGoal: () =>
+      call(scope, 'agentGoalService', 'cancelGoal', []) as ReturnType<IAgentGoalService['cancelGoal']>,
+    setSwarmMode: async (enabled, trigger) => {
+      if (enabled) await call(scope, 'agentSwarmService', 'enter', [trigger]);
+      else await call(scope, 'agentSwarmService', 'exit', []);
+    },
   };
 }

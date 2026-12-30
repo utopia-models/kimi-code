@@ -36,6 +36,16 @@ export const ACP_BUILTIN_SLASH_COMMANDS = [
     description: 'List background tasks',
   },
   {
+    name: 'goal',
+    description: 'Start, show, pause, resume, or clear an autonomous goal',
+    input: { hint: '<objective | pause | resume | clear>' },
+  },
+  {
+    name: 'swarm',
+    description: 'Control swarm mode or start a swarm task',
+    input: { hint: '<on | off | task>' },
+  },
+  {
     name: 'help',
     description: 'Show available ACP commands',
   },
@@ -71,6 +81,10 @@ export async function runBuiltinSlashCommand(
   deps: BuiltinCommandDeps,
 ): Promise<string> {
   switch (name) {
+    case 'goal':
+      return goalText(deps.agent, deps.args);
+    case 'swarm':
+      return swarmText(deps.agent, deps.args);
     case 'help':
       return helpText(deps.availableCommands);
     case 'status':
@@ -111,6 +125,52 @@ async function undoText({ args, takeBack }: BuiltinCommandDeps): Promise<string>
     ? `your ${quote === '' ? 'last message' : `message ${quote}`} and everything after it`
     : `your last ${count} messages${quote === '' ? '' : `, starting with ${quote},`} and everything after them`;
   return `Took back ${taken}. Kimi no longer sees that part, even if it is still shown here. Files, goals, scheduled tasks and running commands are unchanged.`;
+}
+
+async function goalText(agent: AgentHandle, args: string): Promise<string> {
+  const command = args.trim();
+  const action = command.split(/\s/, 1)[0]?.toLowerCase() ?? '';
+  if (command === '' || action === 'status') {
+    const { goal } = await agent.getGoal();
+    if (goal === null) return 'No goal set.';
+    return [
+      `Goal ${goal.status}: ${goal.objective}`,
+      `Turns: ${goal.turnsUsed} · Tokens: ${goal.tokensUsed}`,
+      ...(goal.terminalReason === undefined ? [] : [`Reason: ${goal.terminalReason}`]),
+    ].join('\n');
+  }
+  if (action === 'pause') {
+    const goal = await agent.pauseGoal();
+    return `Goal paused: ${goal.objective}`;
+  }
+  if (action === 'resume') {
+    const goal = await agent.resumeGoal({ continueIfPaused: true, continueIfBlocked: true });
+    return `Goal ${goal.status}: ${goal.objective}`;
+  }
+  if (action === 'clear' || action === 'cancel') {
+    await agent.cancelGoal();
+    return 'Goal cleared.';
+  }
+  const objective = action === 'replace' ? command.slice(action.length).trim() : command;
+  if (objective === '') throw new Error('Usage: /goal <objective>, /goal pause, /goal resume, or /goal clear.');
+  const goal = await agent.createGoal({ objective, replace: true });
+  return `Goal ${goal.status}: ${goal.objective}`;
+}
+
+async function swarmText(agent: AgentHandle, args: string): Promise<string> {
+  const command = args.trim();
+  if (command.toLowerCase() === 'on') {
+    await agent.setSwarmMode(true, 'manual');
+    return 'Swarm mode on.';
+  }
+  if (command.toLowerCase() === 'off') {
+    await agent.setSwarmMode(false, 'manual');
+    return 'Swarm mode off.';
+  }
+  if (command === '') throw new Error('Usage: /swarm on, /swarm off, or /swarm <task>.');
+  await agent.setSwarmMode(true, 'task');
+  await agent.prompt({ input: [{ type: 'text', text: command }] });
+  return `Swarm task started: ${command}`;
 }
 
 function helpText(commands: readonly AvailableCommand[]): string {

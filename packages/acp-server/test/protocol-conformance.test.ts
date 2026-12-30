@@ -3,7 +3,7 @@ import { join, sep } from 'node:path';
 
 import { RequestError, type RequestPermissionRequest, type SessionConfigOption } from '@agentclientprotocol/sdk';
 import { fakeMcpServer } from '@moonshot-ai/testkit/fixtures';
-import { agent, askUserQuestion, bash, call, edit, exitPlanMode, finishWith, glob, grep, held, read, reply, say, skill, think, todoList, write, writePlan } from '@moonshot-ai/testkit/model';
+import { agent, askUserQuestion, bash, call, edit, exitPlanMode, finishWith, glob, grep, held, read, reply, say, skill, think, todoList, updateGoal, write, writePlan } from '@moonshot-ai/testkit/model';
 import {
   homeFixtures,
   modelFixtures,
@@ -623,4 +623,28 @@ test('admits a prompt sent the moment the previous one is answered', T, async ({
     expect(await session.prompt(answer)).toEqual({ stopReason: 'end_turn' });
   }
   expect(session.shownTexts()).toEqual(answers);
+});
+
+test('dispatches native goal and swarm controls over ACP', T, async ({ openEditor, model }) => {
+  const editor = await openEditor(YOLO);
+  const session = await editor.openSession();
+  await editor.client.waitForSessionUpdate('available_commands_update');
+  const commandUpdate = session.updates().find((update) => update.sessionUpdate === 'available_commands_update');
+  expect(commandUpdate).toBeDefined();
+  const commands = commandUpdate?.sessionUpdate === 'available_commands_update' ? commandUpdate.availableCommands : [];
+  expect(commands.map((command) => command.name)).toEqual(expect.arrayContaining(['goal', 'swarm']));
+
+  model.script(updateGoal('complete'));
+  expect(await session.prompt('/goal Prove the real output.')).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts().join('\n')).toContain('Goal active: Prove the real output.');
+  expect(await session.prompt('/goal status')).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts().at(-1)).toBe('No goal set.');
+
+  expect(await session.prompt('/swarm on')).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts().at(-1)).toBe('Swarm mode on.');
+  expect(await session.prompt('/swarm off')).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts().at(-1)).toBe('Swarm mode off.');
+
+  expect(await session.prompt('/swarm Check the result.')).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts().join('\n')).toContain('Swarm task started: Check the result.');
 });

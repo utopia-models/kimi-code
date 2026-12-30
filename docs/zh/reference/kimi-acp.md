@@ -82,6 +82,8 @@ Kimi 自己发起回合时（汇报已完成的后台任务、`Stop` hook 拦截
 
 - `/compact` 在压缩完成、失败或被取消后才返回；压缩期间发送 `session/cancel` 会停止压缩。
 - `/undo [<count>]` 撤回最近一条或最近 `<count>` 条消息及之后的内容，并恢复待办列表和 Plan 模式（不回滚文件、目标、定时任务和运行中的命令）；最近一次压缩之前的消息不能撤回。ACP 无法移除客户端已显示的消息，需重新加载会话后才会消失。
+- `/goal <目标>` 启动原生自主目标并立即开始第一个回合。用 `/goal status` 查看状态，用 `/goal pause` 暂停，用 `/goal resume` 继续，用 `/goal clear` 清除目标。
+- `/swarm on` 和 `/swarm off` 控制原生 swarm 模式；`/swarm <任务>` 开启该模式并提交任务。
 
 `kimi acp` 启动时会在后台刷新供应商的模型列表，不影响会话创建。刷新后列表有变化时，已打开的会话会收到 `config_option_update`。如需关闭启动刷新，在 `config.toml` 的 `[model_catalog]` 中设置 `refresh_on_start = false`，或设置环境变量 `KIMI_CODE_MODEL_CATALOG_REFRESH_ON_START=0`。
 

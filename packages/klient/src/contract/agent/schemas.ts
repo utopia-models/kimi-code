@@ -23,6 +23,42 @@ export const promptPartSchema = z.discriminatedUnion('type', [
 
 export const emptyPayloadSchema = z.object({});
 
+export const goalSnapshotSchema = z.object({
+  goalId: z.string(),
+  objective: z.string(),
+  completionCriterion: z.string().optional(),
+  status: z.enum(['active', 'paused', 'blocked', 'complete']),
+  turnsUsed: z.number(),
+  tokensUsed: z.number(),
+  wallClockMs: z.number(),
+  budget: z.object({
+    tokenBudget: z.number().nullable(),
+    turnBudget: z.number().nullable(),
+    wallClockBudgetMs: z.number().nullable(),
+    remainingTokens: z.number().nullable(),
+    remainingTurns: z.number().nullable(),
+    remainingWallClockMs: z.number().nullable(),
+    tokenBudgetReached: z.boolean(),
+    turnBudgetReached: z.boolean(),
+    wallClockBudgetReached: z.boolean(),
+    overBudget: z.boolean(),
+  }),
+  terminalReason: z.string().optional(),
+});
+
+export const createGoalInputSchema = z.object({
+  objective: z.string().min(1),
+  completionCriterion: z.string().optional(),
+  replace: z.boolean().optional(),
+});
+
+export const goalReasonInputSchema = z.object({ reason: z.string().optional() });
+
+export const resumeGoalInputSchema = goalReasonInputSchema.extend({
+  continueIfPaused: z.boolean().optional(),
+  continueIfBlocked: z.boolean().optional(),
+});
+
 const promptInputSchema = z.object({
   input: z.array(promptPartSchema),
   promptId: z.string().min(1).optional(),
