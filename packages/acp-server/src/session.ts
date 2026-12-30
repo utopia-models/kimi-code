@@ -42,6 +42,7 @@ import { replacedModelMessage, unavailableModelMessage, type ReplacedModel, type
 import {
   ACP_BUILTIN_SLASH_COMMAND_NAMES,
   ACP_BUILTIN_SLASH_COMMANDS,
+  isGoalStartCommand,
   type AcpBuiltinSlashCommandName,
   runBuiltinSlashCommand,
   type TakenBack,
@@ -278,6 +279,8 @@ export class AcpSession {
   private modeChange?: Promise<void>;
   private skills: readonly SkillSummary[] = [];
   private driver: TurnDriver | undefined;
+  private promptLaunchPending = false;
+  private promptLaunchCancelled = false;
   private readonly agentStartedTurnIds = new Set<number>();
   private readonly notifyTurnCandidates = new Set<number>();
   private readonly finishedCalls = new Map<string, SessionNotification>();
@@ -893,9 +896,28 @@ export class AcpSession {
     availableCommands: readonly AvailableCommand[],
     args: string,
   ): Promise<PromptResponse> {
-    let text: string;
+    const command = args.trim().toLowerCase();
+    const startsGoal = name === 'goal' && isGoalStartCommand(args);
+    const startsSwarm = name === 'swarm' && command !== '' && command !== 'on' && command !== 'off';
+    if (!startsGoal && !startsSwarm) return this.driveBuiltinCommandReserved(name, availableCommands, args);
+    this.assertNoUnansweredPrompt();
+    this.promptLaunchCancelled = false;
+    this.promptLaunchPending = true;
     try {
-      text = await runBuiltinSlashCommand(
+      return await this.driveBuiltinCommandReserved(name, availableCommands, args);
+    } finally {
+      this.promptLaunchPending = false;
+    }
+  }
+
+  private async driveBuiltinCommandReserved(
+    name: Exclude<AcpBuiltinSlashCommandName, 'compact'>,
+    availableCommands: readonly AvailableCommand[],
+    args: string,
+  ): Promise<PromptResponse> {
+    let result: Awaited<ReturnType<typeof runBuiltinSlashCommand>>;
+    try {
+      result = await runBuiltinSlashCommand(
         name,
         {
           klient: this.klient,
@@ -916,9 +938,37 @@ export class AcpSession {
         command: name,
         error: error instanceof Error ? error.message : String(error),
       });
-      text = builtinCommandFailure(name, error);
+      result = builtinCommandFailure(name, error);
+    }
+    const text = typeof result === 'string' ? result : result.text;
+    const objective = typeof result === 'string' ? undefined : result.startObjective;
+    const cancelLaunch = async (): Promise<PromptResponse> => {
+      const rollback = name === 'goal'
+        ? this.agent.pauseGoal()
+        : this.agent.setSwarmMode(false, 'task');
+      await rollback.catch((error: unknown) => {
+        log.warn('acp: cancelled launch cleanup failed', {
+          sessionId: this.sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      return { stopReason: 'cancelled' };
+    };
+    if (objective !== undefined) {
+      if (this.promptLaunchCancelled) return cancelLaunch();
+      const promptId = randomUUID();
+      return this.driveLaunch(promptId, () =>
+        this.agent.prompt({ input: [{ type: 'text', text: objective }], promptId }),
+      );
     }
     await this.conn.sessionUpdate(this.localMessage(text));
+    const action = args.trim().toLowerCase();
+    const lifecycleSucceeded =
+      (action === 'pause' && text.startsWith('Goal paused:')) ||
+      (['clear', 'cancel'].includes(action) && text === 'Goal cleared.');
+    if (name === 'goal' && lifecycleSucceeded && this.hasRunningTurn()) {
+      await this.agent.cancel();
+    }
     return { stopReason: 'end_turn' };
   }
 
@@ -997,7 +1047,7 @@ export class AcpSession {
   }
 
   private assertNoUnansweredPrompt(): void {
-    if (this.driver !== undefined && !this.driver.settled) throw busy();
+    if (this.promptLaunchPending || (this.driver !== undefined && !this.driver.settled)) throw busy();
   }
 
   private driveTurn(input: readonly ContentPart[]): Promise<PromptResponse> {
@@ -1654,7 +1704,7 @@ export class AcpSession {
   }
 
   private hasRunningTurn(): boolean {
-    return this.agentStartedTurnIds.size > 0 || (this.driver !== undefined && !this.driver.settled);
+    return this.promptLaunchPending || this.agentStartedTurnIds.size > 0 || (this.driver !== undefined && !this.driver.settled);
   }
 
   private emitLocalChunk(text: string): void {
@@ -1832,6 +1882,7 @@ export class AcpSession {
 
   cancelPrompt(): void {
     this.abortPendingPrompts();
+    if (this.promptLaunchPending) this.promptLaunchCancelled = true;
     for (const compaction of this.compactionPrompts) {
       compaction.cancelRequested = true;
       this.cancelCompaction(compaction);

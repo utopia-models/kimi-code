@@ -36,6 +36,16 @@ export const ACP_BUILTIN_SLASH_COMMANDS = [
     description: 'List background tasks',
   },
   {
+    name: 'goal',
+    description: 'Start, show, pause, resume, or clear an autonomous goal',
+    input: { hint: '<objective | pause | resume | clear>' },
+  },
+  {
+    name: 'swarm',
+    description: 'Control swarm mode or start a swarm task',
+    input: { hint: '<on | off | task>' },
+  },
+  {
     name: 'help',
     description: 'Show available ACP commands',
   },
@@ -49,6 +59,17 @@ export const ACP_BUILTIN_SLASH_COMMAND_NAMES = new Set<string>(
 
 export function isAcpBuiltinSlashCommand(name: string): name is AcpBuiltinSlashCommandName {
   return ACP_BUILTIN_SLASH_COMMAND_NAMES.has(name);
+}
+
+export function goalControlAction(args: string): 'status' | 'pause' | 'resume' | 'clear' | 'cancel' | undefined {
+  const command = args.trim().toLowerCase();
+  return ['status', 'pause', 'resume', 'clear', 'cancel'].includes(command)
+    ? command as 'status' | 'pause' | 'resume' | 'clear' | 'cancel'
+    : undefined;
+}
+
+export function isGoalStartCommand(args: string): boolean {
+  return args.trim() !== '' && goalControlAction(args) === undefined;
 }
 
 export interface BuiltinCommandDeps {
@@ -66,11 +87,20 @@ export interface BuiltinCommandDeps {
 
 export type TakenBack = { readonly first: string } | { readonly enough: number | undefined };
 
+interface BuiltinCommandResult {
+  readonly text: string;
+  readonly startObjective?: string;
+}
+
 export async function runBuiltinSlashCommand(
   name: Exclude<AcpBuiltinSlashCommandName, 'compact'>,
   deps: BuiltinCommandDeps,
-): Promise<string> {
+): Promise<string | BuiltinCommandResult> {
   switch (name) {
+    case 'goal':
+      return goalText(deps.agent, deps.args);
+    case 'swarm':
+      return swarmText(deps.agent, deps.args);
     case 'help':
       return helpText(deps.availableCommands);
     case 'status':
@@ -111,6 +141,54 @@ async function undoText({ args, takeBack }: BuiltinCommandDeps): Promise<string>
     ? `your ${quote === '' ? 'last message' : `message ${quote}`} and everything after it`
     : `your last ${count} messages${quote === '' ? '' : `, starting with ${quote},`} and everything after them`;
   return `Took back ${taken}. Kimi no longer sees that part, even if it is still shown here. Files, goals, scheduled tasks and running commands are unchanged.`;
+}
+
+async function goalText(agent: AgentHandle, args: string): Promise<BuiltinCommandResult> {
+  const command = args.trim();
+  const control = goalControlAction(command);
+  const action = command.split(/\s/, 1)[0]?.toLowerCase() ?? '';
+  if (command === '' || control === 'status') {
+    const { goal } = await agent.getGoal();
+    if (goal === null) return { text: 'No goal set.' };
+    return {
+      text: [
+        `Goal ${goal.status}: ${goal.objective}`,
+        `Turns: ${goal.turnsUsed} · Tokens: ${goal.tokensUsed}`,
+        ...(goal.terminalReason === undefined ? [] : [`Reason: ${goal.terminalReason}`]),
+      ].join('\n'),
+    };
+  }
+  if (control === 'pause') {
+    const goal = await agent.pauseGoal();
+    return { text: `Goal paused: ${goal.objective}` };
+  }
+  if (control === 'resume') {
+    const goal = await agent.resumeGoal({ continueIfPaused: true, continueIfBlocked: true });
+    return { text: `Goal ${goal.status}: ${goal.objective}` };
+  }
+  if (control === 'clear' || control === 'cancel') {
+    await agent.cancelGoal();
+    return { text: 'Goal cleared.' };
+  }
+  const objective = action === 'replace' ? command.slice(action.length).trim() : command;
+  if (objective === '') throw new Error('Usage: /goal <objective>, /goal pause, /goal resume, or /goal clear.');
+  const goal = await agent.createGoal({ objective, replace: action === 'replace' });
+  return { text: `Goal ${goal.status}: ${goal.objective}`, startObjective: objective };
+}
+
+async function swarmText(agent: AgentHandle, args: string): Promise<BuiltinCommandResult> {
+  const command = args.trim();
+  if (command.toLowerCase() === 'on') {
+    await agent.setSwarmMode(true, 'manual');
+    return { text: 'Swarm mode on.' };
+  }
+  if (command.toLowerCase() === 'off') {
+    await agent.setSwarmMode(false, 'manual');
+    return { text: 'Swarm mode off.' };
+  }
+  if (command === '') throw new Error('Usage: /swarm on, /swarm off, or /swarm <task>.');
+  await agent.setSwarmMode(true, 'task');
+  return { text: `Swarm task started: ${command}`, startObjective: command };
 }
 
 function helpText(commands: readonly AvailableCommand[]): string {

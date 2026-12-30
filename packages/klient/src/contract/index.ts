@@ -3,6 +3,8 @@ import {
   agentCommandContract,
   agentContextMemoryContract,
   agentFullCompactionContract,
+  agentGoalContract,
+  agentSwarmContract,
   agentLoopContract,
   agentMcpContract,
   agentPermissionModeContract,
@@ -82,6 +84,8 @@ export const globalContract: KlientContract = {
   agentTaskService: agentTaskContract,
   agentMcpService: agentMcpContract,
   agentFullCompactionService: agentFullCompactionContract,
+  agentGoalService: agentGoalContract,
+  agentSwarmService: agentSwarmContract,
 };
 
 export type { KlientContract, ProcedureContract, ServiceContract, StreamingProcedureContract } from './types.js';

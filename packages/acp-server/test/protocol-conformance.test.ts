@@ -3,7 +3,7 @@ import { join, sep } from 'node:path';
 
 import { RequestError, type RequestPermissionRequest, type SessionConfigOption } from '@agentclientprotocol/sdk';
 import { fakeMcpServer } from '@moonshot-ai/testkit/fixtures';
-import { agent, askUserQuestion, bash, call, edit, exitPlanMode, finishWith, glob, grep, held, read, reply, say, selectTools, skill, think, todoList, write, writePlan } from '@moonshot-ai/testkit/model';
+import { agent, askUserQuestion, bash, call, edit, exitPlanMode, finishWith, glob, grep, held, read, reply, say, selectTools, skill, think, todoList, updateGoal, write, writePlan } from '@moonshot-ai/testkit/model';
 import {
   homeFixtures,
   modelFixtures,
@@ -13,6 +13,7 @@ import {
 } from '@moonshot-ai/testkit/vitest';
 import { expect, onTestFinished, test as base, vi } from 'vitest';
 
+import { isGoalStartCommand } from '../src/builtin-commands';
 import { createTestClient } from './_helpers/acpClient';
 import { editorFixtures, type EditorFixtures, type EditorSession, type SessionUpdate } from './_helpers/editor';
 import { solidPngBase64 } from './_helpers/png';
@@ -622,4 +623,75 @@ test('admits a prompt sent the moment the previous one is answered', T, async ({
     expect(await session.prompt(answer)).toEqual({ stopReason: 'end_turn' });
   }
   expect(session.shownTexts()).toEqual(answers);
+});
+
+test('dispatches native goal and swarm controls over ACP', T, async ({ openEditor, model }) => {
+  const editor = await openEditor(YOLO);
+  const session = await editor.openSession();
+  await editor.client.waitForSessionUpdate('available_commands_update');
+  const commandUpdate = session.updates().find((update) => update.sessionUpdate === 'available_commands_update');
+  expect(commandUpdate).toBeDefined();
+  const commands = commandUpdate?.sessionUpdate === 'available_commands_update' ? commandUpdate.availableCommands : [];
+  expect(commands.map((command) => command.name)).toEqual(expect.arrayContaining(['goal', 'swarm']));
+
+  model.script(updateGoal('complete'), say('Goal complete.'));
+  expect(await session.prompt('/goal Prove the real output.')).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts().join('\n')).not.toContain('Goal active: Prove the real output.');
+  expect(await session.prompt('/goal status')).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts().at(-1)).toBe('No goal set.');
+
+  expect(await session.prompt('/swarm on')).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts().at(-1)).toBe('Swarm mode on.');
+  expect(await session.prompt('/swarm off')).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts().at(-1)).toBe('Swarm mode off.');
+
+  const swarmSession = await editor.openSession();
+  model.script(say('Swarm task complete.'));
+  expect(await swarmSession.prompt('/swarm Check the result.')).toEqual({ stopReason: 'end_turn' });
+  expect(swarmSession.shownTexts().join('\n')).not.toContain('Swarm task started: Check the result.');
+  expect(swarmSession.shownTexts().join('\n')).toContain('Swarm task complete.');
+  expect(model.requests('main').at(-1)?.texts('user').join('\n')).toContain('Check the result.');
+});
+
+test('rejects goal and swarm launches without orphaning an active prompt', T, async ({ openEditor, model }) => {
+  const editor = await openEditor(YOLO);
+  const session = await editor.openSession();
+  model.script(held('ordinary-turn', say('Original prompt complete.')));
+  const running = session.prompt('Finish the original prompt.');
+  await model.hold('ordinary-turn').reached();
+
+  for (const command of ['/goal A new objective', '/swarm A new task']) {
+    await expect(session.prompt(command)).rejects.toThrow(/turn\.agent_busy/);
+  }
+  expect(session.shownTexts().join('\n')).not.toContain('Goal active: A new objective');
+  expect(session.shownTexts().join('\n')).not.toContain('Swarm task started: A new task');
+
+  model.hold('ordinary-turn').release();
+  expect(await running).toEqual({ stopReason: 'end_turn' });
+  expect(session.shownTexts()).toContain('Original prompt complete.');
+});
+
+test('recognizes only complete goal control words', () => {
+  for (const command of ['status', 'pause', 'resume', 'clear', 'cancel']) {
+    expect(isGoalStartCommand(command)).toBe(false);
+  }
+  expect(isGoalStartCommand('')).toBe(false);
+  for (const objective of ['clear cache', 'pause rollout', 'status report', 'replace the saved objective']) {
+    expect(isGoalStartCommand(objective)).toBe(true);
+  }
+});
+
+test('cancels a reserved goal or swarm launch before its model turn starts', T, async ({ openEditor, model }) => {
+  const editor = await openEditor(YOLO);
+  for (const command of ['/goal Cancel this launch', '/swarm Cancel this launch']) {
+    const session = await editor.openSession();
+    const starting = session.prompt(command);
+    session.cancel();
+    expect(await starting).toEqual({ stopReason: 'cancelled' });
+    expect(session.shownTexts()).not.toContain('Goal active: Cancel this launch');
+    expect(session.shownTexts()).not.toContain('Swarm task started: Cancel this launch');
+    expect(model.requests('main').map((request) => request.texts('user').join('\n'))).not.toContainEqual(
+      expect.stringContaining('Cancel this launch'),
+    );
+  }
 });
