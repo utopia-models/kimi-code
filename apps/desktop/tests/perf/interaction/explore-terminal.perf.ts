@@ -123,6 +123,7 @@ async function use(entry: string, workload: Workload, ids: Ids, long: boolean) {
       app.write('\r');
       while (model.requests('main').length === before) await pause(2);
       row[`${name}Dispatch`] = Math.round(model.requests('main').at(-1)!.receivedAt - start);
+      row[`${name}Uploads`] = model.uploads().length;
       row[`${name}SentStill`] = app.still(start);
       await app.has('First words.');
       await pause(500);
