@@ -13,6 +13,7 @@ import {
 } from '@moonshot-ai/testkit/vitest';
 import { expect, onTestFinished, test as base, vi } from 'vitest';
 
+import { isGoalStartCommand } from '../src/builtin-commands';
 import { createTestClient } from './_helpers/acpClient';
 import { editorFixtures, type EditorFixtures, type EditorSession, type SessionUpdate } from './_helpers/editor';
 import { solidPngBase64 } from './_helpers/png';
@@ -669,4 +670,14 @@ test('rejects goal and swarm launches without orphaning an active prompt', T, as
   model.hold('ordinary-turn').release();
   expect(await running).toEqual({ stopReason: 'end_turn' });
   expect(session.shownTexts()).toContain('Original prompt complete.');
+});
+
+test('recognizes only complete goal control words', () => {
+  for (const command of ['status', 'pause', 'resume', 'clear', 'cancel']) {
+    expect(isGoalStartCommand(command)).toBe(false);
+  }
+  expect(isGoalStartCommand('')).toBe(false);
+  for (const objective of ['clear cache', 'pause rollout', 'status report', 'replace the saved objective']) {
+    expect(isGoalStartCommand(objective)).toBe(true);
+  }
 });

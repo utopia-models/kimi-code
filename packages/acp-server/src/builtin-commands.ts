@@ -61,6 +61,17 @@ export function isAcpBuiltinSlashCommand(name: string): name is AcpBuiltinSlashC
   return ACP_BUILTIN_SLASH_COMMAND_NAMES.has(name);
 }
 
+export function goalControlAction(args: string): 'status' | 'pause' | 'resume' | 'clear' | 'cancel' | undefined {
+  const command = args.trim().toLowerCase();
+  return ['status', 'pause', 'resume', 'clear', 'cancel'].includes(command)
+    ? command as 'status' | 'pause' | 'resume' | 'clear' | 'cancel'
+    : undefined;
+}
+
+export function isGoalStartCommand(args: string): boolean {
+  return args.trim() !== '' && goalControlAction(args) === undefined;
+}
+
 export interface BuiltinCommandDeps {
   readonly klient: Klient;
   readonly session: SessionHandle;
@@ -134,8 +145,9 @@ async function undoText({ args, takeBack }: BuiltinCommandDeps): Promise<string>
 
 async function goalText(agent: AgentHandle, args: string): Promise<BuiltinCommandResult> {
   const command = args.trim();
+  const control = goalControlAction(command);
   const action = command.split(/\s/, 1)[0]?.toLowerCase() ?? '';
-  if (command === '' || action === 'status') {
+  if (command === '' || control === 'status') {
     const { goal } = await agent.getGoal();
     if (goal === null) return { text: 'No goal set.' };
     return {
@@ -146,15 +158,15 @@ async function goalText(agent: AgentHandle, args: string): Promise<BuiltinComman
       ].join('\n'),
     };
   }
-  if (action === 'pause') {
+  if (control === 'pause') {
     const goal = await agent.pauseGoal();
     return { text: `Goal paused: ${goal.objective}` };
   }
-  if (action === 'resume') {
+  if (control === 'resume') {
     const goal = await agent.resumeGoal({ continueIfPaused: true, continueIfBlocked: true });
     return { text: `Goal ${goal.status}: ${goal.objective}` };
   }
-  if (action === 'clear' || action === 'cancel') {
+  if (control === 'clear' || control === 'cancel') {
     await agent.cancelGoal();
     return { text: 'Goal cleared.' };
   }

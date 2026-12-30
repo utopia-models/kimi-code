@@ -42,6 +42,7 @@ import { replacedModelMessage, unavailableModelMessage, type ReplacedModel, type
 import {
   ACP_BUILTIN_SLASH_COMMAND_NAMES,
   ACP_BUILTIN_SLASH_COMMANDS,
+  isGoalStartCommand,
   type AcpBuiltinSlashCommandName,
   runBuiltinSlashCommand,
   type TakenBack,
@@ -895,8 +896,7 @@ export class AcpSession {
     args: string,
   ): Promise<PromptResponse> {
     const command = args.trim().toLowerCase();
-    const action = command.split(/\s/, 1)[0] ?? '';
-    const startsGoal = name === 'goal' && !['', 'status', 'pause', 'resume', 'clear', 'cancel'].includes(action);
+    const startsGoal = name === 'goal' && isGoalStartCommand(args);
     const startsSwarm = name === 'swarm' && command !== '' && command !== 'on' && command !== 'off';
     if (!startsGoal && !startsSwarm) return this.driveBuiltinCommandReserved(name, availableCommands, args);
     this.assertNoUnansweredPrompt();
