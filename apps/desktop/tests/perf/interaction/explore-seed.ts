@@ -84,7 +84,7 @@ export async function save(row: unknown) {
 
 
 /** Seeds with a model of its own, so that the test does not keep a gigabyte of requests while it measures. */
-export async function seedApart(workload: Workload, run: (model: FakeModel) => Promise<Ids>) {
+export async function seedApart<T>(workload: Workload, run: (model: FakeModel) => Promise<T>) {
   const use = (model: FakeModel) => writeKimiConfig(workload.home.dataDir, { ...fakeModelConfig(model), promptPrediction: { enabled: false } });
   const model = createFakeModel();
   await model.listen();

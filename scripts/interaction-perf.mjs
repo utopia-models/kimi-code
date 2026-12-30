@@ -16,7 +16,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const root = join(process.env.RUNNER_TEMP, 'installed');
     const repo = process.env.GITHUB_REPOSITORY;
     const older = installRelease(join(root, 'reference'), repo, reference);
-    const newer = installRelease(join(root, 'candidate'), repo);
+    const newer = installRelease(join(root, 'candidate'), repo, 'kimi-code-desktop@1.9.0');
     console.log(`Comparing ${newer.tag} with ${older.tag}`);
     appendFileSync(process.env.GITHUB_OUTPUT, `reference=${older.executable}\ncandidate=${newer.executable}\n`);
   } else if (mode === 'verify') {

@@ -26,7 +26,7 @@ export async function withPackagedApp<T>(executable: string, { home }: Workload,
     args: [`--user-data-dir=${join(home.root, profile)}`, '--lang=en-US', `--workspace=${home.workspace}`,
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost', ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-gpu'] : [])],
     cwd: home.workspace,
-    env: kimiCliEnv(home, { KIMI_DESKTOP_NO_SHELL_ENV: '1', ELECTRON_RUN_AS_NODE: undefined, LANG: 'en_US.UTF-8' }),
+    env: kimiCliEnv(home, { KIMI_CODE_PERSISTENCE_MINIDB_READMODEL: undefined, KIMI_DESKTOP_NO_SHELL_ENV: '1', ELECTRON_RUN_AS_NODE: undefined, LANG: 'en_US.UTF-8' }),
     timeout: LAUNCH_MS,
   });
   try {

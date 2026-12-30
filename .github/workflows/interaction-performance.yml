@@ -60,7 +60,7 @@ jobs:
         id: npm
         if: matrix.kind != 'packaged'
         run: |
-          for side in reference:2.11.1 candidate:canary; do
+          for side in reference:2.11.1 candidate:2.12.0; do
             dir="$RUNNER_TEMP/cli-${side%%:*}"; mkdir -p "$dir"
             npm install --no-fund --no-audit --prefix "$dir" "@moonshot-ai/kimi-code@${side##*:}" > /dev/null
             entry=$(node -p 'const p=require("node:path"),d=p.resolve(process.argv[1],"node_modules/@moonshot-ai/kimi-code"),b=require(p.join(d,"package.json"));console.error(b.version);p.join(d,typeof b.bin==="string"?b.bin:Object.values(b.bin)[0])' "$dir")
@@ -78,7 +78,7 @@ jobs:
           PERF_CANDIDATE_ENTRY: ${{ steps.installed.outputs.candidate || steps.npm.outputs.candidate }}
           PERF_SAMPLES_DIR: ${{ runner.temp }}/explore
         run: |
-          file=explore.perf.ts; [[ $KIND == terminal ]] && file=explore-terminal.perf.ts
+          file=explore.perf.ts; [[ $KIND == terminal ]] && file=explore-terminal.perf.ts; [[ $EXPLORE_PART == aged ]] && file=explore-aged.perf.ts
           run=(pnpm exec vitest run --config apps/desktop/tests/perf/interaction/vitest.config.ts "$file")
           if [[ $RUNNER_OS == Linux ]]; then xvfb-run -a "${run[@]}"; else "${run[@]}"; fi
       - if: always()
