@@ -122,6 +122,7 @@ export type TurnResult = LoopRunResult;
 export interface LoopSubmitResult {
   readonly id: string;
   readonly acceptedAs: 'turn' | 'steer' | 'queue';
+  readonly steered?: boolean;
 }
 
 export interface LoopSuspensionBarrier {

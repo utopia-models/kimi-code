@@ -17,7 +17,11 @@ const error = computed(() => pluginErrorMessage(
   t,
 ));
 
-const diagnostics = computed(() => props.row.installedPlugin?.diagnostics ?? []);
+const diagnostics = computed(() =>
+  props.row.installedPlugin?.state === 'ok'
+    ? (props.row.installedPlugin.diagnostics ?? [])
+    : [],
+);
 </script>
 
 <template>

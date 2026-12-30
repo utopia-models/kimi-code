@@ -229,7 +229,6 @@ export async function activate(host) {
                 body: 'External pre-tool check passed.',
                 severity: 'warning',
               });
-              session.emit({ type: 'reasoning', text: 'Checking approval and question bridges.' });
 
               const approval = await session.requestApproval({
                 toolCallId: 'edit_hello_1',
@@ -237,6 +236,7 @@ export async function activate(host) {
                 command: 'apply patch to hello.txt',
                 description: 'Update greeting line',
               });
+              session.emit({ type: 'reasoning', text: 'Checking approval and question bridges.' });
               const question = await session.requestQuestion({
                 toolCallId: 'ask_style_1',
                 questions: [

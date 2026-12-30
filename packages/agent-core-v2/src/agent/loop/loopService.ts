@@ -1004,14 +1004,14 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
     this.telemetry.track2('input_steer', { parts: input.content.length });
     if (!this.released) await this.ready();
     const steerable = this.loop.state.status === 'running';
-    const { id, acceptedAs } = steerable ? await this.steerNow(input) : this.submit(input);
+    const submitted = steerable ? await this.steerNow(input) : this.submit(input);
     this.recordPromptVisibility();
-    const initial = this.promptSnapshot(id)!;
+    const initial = this.promptSnapshot(submitted.id)!;
     return {
-      prompt_id: id,
+      prompt_id: submitted.id,
       created_at: initial.createdAt,
-      state: acceptedAs === 'queue' ? 'queued' : 'running',
-      steered: acceptedAs === 'steer',
+      state: submitted.acceptedAs === 'queue' ? 'queued' : 'running',
+      steered: steerable && submitted.steered !== false,
     };
   }
 
@@ -1159,7 +1159,7 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
       await this.materializeDaemonRefs(admitted);
       if (!externalRunner.canSteerActiveTurn?.()) {
         this.loop.submit(admitted);
-        return { id, acceptedAs: 'queue' };
+        return { id, acceptedAs: 'queue', steered: false };
       }
       let acceptedAs: LoopSubmitResult['acceptedAs'] = 'queue';
       const handled = await externalRunner.steerActiveTurn!([admitted], () => {
@@ -1174,9 +1174,9 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
       });
       if (!handled) {
         this.loop.submit(admitted);
-        return { id, acceptedAs: 'queue' };
+        return { id, acceptedAs: 'queue', steered: false };
       }
-      return { id, acceptedAs };
+      return { id, acceptedAs, steered: true };
     }
     return this.sendNow(input);
   }

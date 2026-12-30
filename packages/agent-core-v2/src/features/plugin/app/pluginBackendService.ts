@@ -492,13 +492,13 @@ export class PluginBackendService extends Service implements IPluginBackendServi
     const pluginId = normalizePluginId(input.pluginId.trim()), method = input.method.trim();
     if (!pluginId || !isPubMethod(method)) throw fail(`Invalid backend method "${method}" on plugin "${pluginId}"`);
     const entry = await this.plugins.backendEntry?.(pluginId);
-    const info = await this.plugins.getPluginInfo({ id: pluginId, refreshLocalModifications: false });
     if (!entry || !entry.enabled) {
+      const info = await this.plugins.getPluginInfo({ id: pluginId, refreshLocalModifications: false });
       if (!info.enabled || info.state !== 'ok') throw fail(`Plugin "${pluginId}" is not enabled`);
       if (!entry) throw fail(`Plugin "${pluginId}" does not declare a backend`);
       throw fail(`Backend on plugin "${pluginId}" is disabled until local-process trust is approved`);
     }
-    const handle = await this.acquire(pluginId, entry, info);
+    const handle = await this.acquire(pluginId, entry);
     if ((input.signal as AbortSignal | undefined)?.aborted) throw abortErr(input.signal?.reason);
     const sCtx = await this.resolveSession(input.sessionId);
     const timeoutMs = streaming
@@ -745,9 +745,8 @@ export class PluginBackendService extends Service implements IPluginBackendServi
     try {
       let initialSettings: Record<string, unknown> = {};
       const gov = this.govRef?.current;
-      if (gov) {
-        const info = cachedInfo ?? (await this.plugins.getPluginInfo({ id: pluginId, refreshLocalModifications: false }).catch(() => undefined));
-        if (info) initialSettings = { ...(await gov.getResolvedSettings(info.id, info.manifest?.ui).catch(() => ({}))) };
+      if (gov && cachedInfo) {
+        initialSettings = { ...(await gov.getResolvedSettings(cachedInfo.id, cachedInfo.manifest?.ui).catch(() => ({}))) };
       }
       await this.rpc(h, { type: 'init', settings: initialSettings }, '__init__', 30_000);
     } catch (e) {
