@@ -77,15 +77,19 @@ function open(entry: string, { home }: Workload, args: string[]) {
   const clear = async () => { child.write('\u0015'); await pause(250); };
   const close = async () => {
     const from = performance.now();
+    let gone = 0;
     if (!state.exitedAt) {
       const tree = await childProcessTree(child.pid);
       child.write('/exit'); await pause(300); child.write('\r');
       const limit = performance.now() + 15_000;
+      const alive = () => { try { process.kill(child.pid, 0); return true; } catch { return false; } };
+      while (alive() && performance.now() < limit) await pause(5);
+      gone = performance.now();
       while (!state.exitedAt && performance.now() < limit) await pause(5);
       if (!state.exitedAt) { child.kill(); await pause(500); }
       await stopLeftoverProcesses(tree);
     }
-    return Math.round(state.exitedAt - from - 300);
+    return { gone: Math.round(gone - from - 300), reported: Math.round(state.exitedAt - from - 300) };
   };
   return { began, child, state, has, seen, still, type, wheel, clear, close, write: (text: string) => child.write(text), memory: async () => { const used = await resources(child.pid); return used ? Math.round(used.rssKiB / 1024) : null; } };
 }
