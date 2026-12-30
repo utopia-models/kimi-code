@@ -922,10 +922,11 @@ export class AcpSession {
     if (name === 'goal' && ['pause', 'clear', 'cancel'].includes(args.trim().toLowerCase()) && this.hasRunningTurn()) {
       await this.agent.cancel();
     }
-    if (name === 'goal' && text.startsWith('Goal active:')) {
+    const goalAction = name === 'goal' ? (args.trim().split(/\s/, 1)[0]?.toLowerCase() ?? '') : '';
+    const startsGoal = !['', 'status', 'pause', 'resume', 'clear', 'cancel'].includes(goalAction);
+    if (name === 'goal' && startsGoal && text.startsWith('Goal active:')) {
       const command = args.trim();
-      const action = command.split(/\s/, 1)[0]?.toLowerCase() ?? '';
-      const objective = action === 'replace' ? command.slice(action.length).trim() : command;
+      const objective = goalAction === 'replace' ? command.slice(goalAction.length).trim() : command;
       const promptId = randomUUID();
       return this.driveLaunch(promptId, () =>
         this.agent.prompt({ input: [{ type: 'text', text: objective }], promptId }),
