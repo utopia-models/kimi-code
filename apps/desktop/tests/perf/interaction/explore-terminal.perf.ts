@@ -1,5 +1,6 @@
 // Temporary: everyday steps in very long conversations in the terminal, absolute values and two versions side by side.
 import { join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 
 import { VirtualTerminal } from '@moonshot-ai/pi-tui/testing';
 import { childProcessTree, kimiCliEnv, NETWORK_GUARD_PRELOAD, networkGuardEnv, stopLeftoverProcesses } from '@moonshot-ai/testkit/fixtures';
@@ -136,12 +137,15 @@ async function use(entry: string, workload: Workload, ids: Ids, long: boolean) {
           model.script(think(beforeAnswering, say(`${answer(100 + cycle, 0)}\n\nTerminal ${cycle}.`)));
           await app.type(`Question ${cycle}`, 40);
           await pause(200);
+          const loop = monitorEventLoopDelay({ resolution: 5 });
+          loop.enable();
           const asked = performance.now();
           app.write('\r');
           const answered = Math.round(await app.has(`Terminal ${cycle}.`) - asked);
           const sent = model.requests('main').at(-1)!;
           await pause(600);
-          history.push({ answered, dispatch: Math.round(sent.receivedAt - asked), at: Math.round(asked - app.began), ...(cycle % 5 === 4 ? { memory: await app.memory() } : {}) });
+          loop.disable();
+          history.push({ answered, here: Math.round(loop.max / 1e6), dispatch: Math.round(sent.receivedAt - asked), at: Math.round(asked - app.began), ...(cycle % 5 === 4 ? { memory: await app.memory() } : {}) });
         }
         row['cycles'] = history;
         row['afterTyping'] = await app.type('check the layout again');

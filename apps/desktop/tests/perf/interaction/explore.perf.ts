@@ -170,12 +170,17 @@ async function busy(page: Page, model: FakeModel, server: KapClient, ids: Ids) {
   return row;
 }
 
-async function use(page: Page, model: FakeModel, ids: Ids, extra: { app?: ElectronApplication; pid?: number; long: boolean; server?: KapClient }) {
-  const row: Record<string, unknown> = {};
-  await watch(page);
+async function unfold(page: Page) {
+  await page.locator('[data-session-id]').first().waitFor({ timeout: 60_000 });
   const more = page.getByText('Show more', { exact: true }).first();
   await pause(1500);
   if (await more.isVisible()) await more.click();
+}
+
+async function use(page: Page, model: FakeModel, ids: Ids, extra: { app?: ElectronApplication; pid?: number; long: boolean; server?: KapClient }) {
+  const row: Record<string, unknown> = {};
+  await watch(page);
+  await unfold(page);
   if (extra.server) row['busy'] = await busy(page, model, extra.server, ids);
   if (process.env['EXPLORE_PART'] === 'busy') return row;
   await page.getByText('Next steps', { exact: true }).first().waitFor();
@@ -257,9 +262,9 @@ async function explore() {
         for (const side of round % 2 ? ['candidate', 'reference'] as const : ['reference', 'candidate'] as const) {
           await restore();
           await withPackagedApp(side === 'reference' ? reference! : candidate!, workload, `profile-${side}`, async ({ app, page, started }) => {
-            await page.getByText('Next steps', { exact: true }).first().waitFor();
+            await page.locator('[data-session-id]').first().waitFor();
             const start = Math.round(performance.now() - started);
-            if (round === 0) { await watch(page); await visit(page, ids!.deep, deepEnd); return; }
+            if (round === 0) { await watch(page); await unfold(page); await visit(page, ids!.deep, deepEnd); return; }
             await save({ side, round, start, ...await use(page, model, ids!, { app, long: round === rounds, server: await embeddedServer({ app, page, started }, home.workspace) }) });
           });
         }

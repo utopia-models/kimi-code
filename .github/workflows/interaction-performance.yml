@@ -67,7 +67,9 @@ jobs:
             echo "${side%%:*}=$entry" >> "$GITHUB_OUTPUT"
           done
       - if: matrix.kind == 'web'
-        run: pnpm --filter @moonshot-ai/e2e exec playwright install chromium --only-shell
+        run: |
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/browsers" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers" pnpm --filter @moonshot-ai/e2e exec playwright install chromium --only-shell
       - name: Use them
         env:
           PERF_MODE: smoke
