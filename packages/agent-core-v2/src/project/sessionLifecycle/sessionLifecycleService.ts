@@ -25,6 +25,7 @@ import { readUserPermissionRules } from '#/agent/permissionRules/configSection';
 import { IProjectPermissionRulesService } from '#/agent/permissionRules/projectPermissionRules';
 import { IAgentTaskService } from '#/features/task/agent/task';
 import { IBootstrapService } from '#/app/bootstrap/bootstrap';
+import { ICloudBrowserPolicyService } from '#/app/browserPolicy/cloudBrowserPolicy';
 import { IBusinessSystemPromptService } from '#/app/businessSystemPrompt/businessSystemPrompt';
 import { initialVisibility, type ClientKind, type VisibilityClientKind } from '#/app/clientKind/clientKind';
 import { IConfigService } from '#/app/config/config';
@@ -260,6 +261,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     onDispose?: () => void,
     private readonly managedPluginAgentProfileLoader?: IPluginAgentProfileLoader,
     @IBusinessSystemPromptService private readonly businessSystemPrompt?: IBusinessSystemPromptService,
+    @ICloudBrowserPolicyService private readonly cloudBrowserPolicy?: ICloudBrowserPolicyService,
   ) {
     super();
     if (onDispose !== undefined) this._register({ dispose: onDispose });
@@ -299,6 +301,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
           { touchUpdatedAt: false },
         );
       }
+      this.cloudBrowserPolicy?.refreshInBackground();
       await handle.accessor.get(ISessionSnapshotService).initializeOnce(
         'organizationInstructions',
         async () => await this.businessSystemPrompt?.captureForNewSession() ?? null,

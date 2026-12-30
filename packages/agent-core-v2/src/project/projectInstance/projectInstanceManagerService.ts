@@ -19,6 +19,7 @@ import { IPluginService } from '#/features/plugin/app/plugin';
 import { ISessionIndex, ISessionIndexMirror } from '#/app/sessionIndex/sessionIndex';
 import { ISessionManager } from '#/app/sessionManager/sessionManager';
 import { IBuiltinSkillSource } from '#/features/skill/catalog/builtinSkillSource';
+import { ICloudBrowserPolicyService } from '#/app/browserPolicy/cloudBrowserPolicy';
 import { IBusinessSystemPromptService } from '#/app/businessSystemPrompt/businessSystemPrompt';
 import { IUserFileSkillSource } from '#/features/skill/catalog/userFileSkillSource';
 import { IAppStateService } from '#/app/state/appState';
@@ -90,6 +91,7 @@ export class ProjectInstanceManager implements IProjectInstanceManager {
     @IManagedPolicyService private readonly managedPolicy?: IManagedPolicyService,
     @IBusinessSystemPromptService private readonly businessSystemPrompt?: IBusinessSystemPromptService,
     @ICapabilityService private readonly capabilities?: ICapabilityService,
+    @ICloudBrowserPolicyService private readonly cloudBrowserPolicy?: ICloudBrowserPolicyService,
   ) {
     this.workspaceStoreSubscription = this.projectStore.onDidChange(() => {
       for (const instance of this.instances.values()) {
@@ -304,6 +306,7 @@ export class ProjectInstanceManager implements IProjectInstanceManager {
           input.onDispose,
           input.managedPluginAgentProfiles,
           this.businessSystemPrompt,
+          this.cloudBrowserPolicy,
         ),
       },
     );

@@ -7,12 +7,12 @@ import { removeDirectory } from '@moonshot-ai/testkit/fixtures';
 
 import '#/index';
 import type { Scope, ScopeSeed } from '#/_base/di/scope';
-import { Emitter } from '#/_base/event';
 import { logSeed } from '#/_base/log/logConfig';
 import { drainLogCloses } from '#/_base/log/logService';
 import { IAgentLoopService } from '#/agent/loop/loop';
 import { bootstrap } from '#/app/composition/bootstrap';
 import { drainSessionIndexMirror } from '#/app/sessionIndex/sessionIndexMirrorService';
+import { ICloudBrowserPolicyService } from '#/app/browserPolicy/cloudBrowserPolicy';
 import { IBusinessSystemPromptService } from '#/app/businessSystemPrompt/businessSystemPrompt';
 import { ISessionManager } from '#/app/sessionManager/sessionManager';
 import { drainAppendLogRetirements } from '#/persistence/backends/node-fs/appendLogStore';
@@ -77,15 +77,18 @@ describe('business system prompt session snapshot lifecycle', () => {
   function startApp(captureForNewSession: () => Promise<string | undefined>) {
     const businessSystemPrompt: IBusinessSystemPromptService = {
       _serviceBrand: undefined,
-      startupReady: Promise.resolve(),
-      onDidChangeBrowserPolicy: new Emitter<void>().event,
-      browserPolicy: () => undefined,
       captureForNewSession: vi.fn(captureForNewSession),
-      refreshInBackground: () => {},
-      clear: () => {},
+    };
+    const cloudBrowserPolicy: ICloudBrowserPolicyService = {
+      _serviceBrand: undefined,
+      ready: Promise.resolve(),
+      onDidChange: () => ({ dispose() {} }),
+      browserPolicy: () => undefined,
+      refreshInBackground: vi.fn(),
     };
     const seeds: ScopeSeed = [
       [IBusinessSystemPromptService, businessSystemPrompt],
+      [ICloudBrowserPolicyService, cloudBrowserPolicy],
       ...logSeed({
         level: 'off',
         globalLogPath: join(homeDir, 'logs/kimi-code.log'),
@@ -96,7 +99,7 @@ describe('business system prompt session snapshot lifecycle', () => {
       }),
     ];
     app = bootstrap({ homeDir, clientIdentity: stubClientIdentity }, seeds).app;
-    return { sessions: app.accessor.get(ISessionManager), businessSystemPrompt };
+    return { sessions: app.accessor.get(ISessionManager), businessSystemPrompt, cloudBrowserPolicy };
   }
 
   async function readDiskMeta(sessionDir: string): Promise<SessionMeta> {
@@ -139,6 +142,24 @@ describe('business system prompt session snapshot lifecycle', () => {
       .getSystemPrompt();
     expect(secondPrompt).toContain('ORG_V2_RULE');
     expect(businessSystemPrompt.captureForNewSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes the cloud browser policy on new session creation only', async () => {
+    const { sessions, cloudBrowserPolicy } = startApp(async () => undefined);
+    await sessions.create({
+      workDir,
+      sessionId: 'session-source',
+      ensureMainAgent: true,
+      mainAgentBinding: MODEL_BINDING,
+    });
+    expect(cloudBrowserPolicy.refreshInBackground).toHaveBeenCalledTimes(1);
+
+    await sessions.create({ workDir, sessionId: 'session-second' });
+    expect(cloudBrowserPolicy.refreshInBackground).toHaveBeenCalledTimes(2);
+
+    await sessions.fork({ sourceSessionId: 'session-source', newSessionId: 'session-fork' });
+    await sessions.resume('session-fork');
+    expect(cloudBrowserPolicy.refreshInBackground).toHaveBeenCalledTimes(2);
   });
 
   it('rebuilds a byte-identical system prompt for an open session after the business workspace changes', async () => {
