@@ -681,3 +681,16 @@ test('recognizes only complete goal control words', () => {
     expect(isGoalStartCommand(objective)).toBe(true);
   }
 });
+
+test('cancels a reserved goal or swarm launch before its model turn starts', T, async ({ openEditor, model }) => {
+  const editor = await openEditor(YOLO);
+  for (const command of ['/goal Cancel this launch', '/swarm Cancel this launch']) {
+    const session = await editor.openSession();
+    const starting = session.prompt(command);
+    session.cancel();
+    expect(await starting).toEqual({ stopReason: 'cancelled' });
+    expect(model.requests('main').map((request) => request.texts('user').join('\n'))).not.toContainEqual(
+      expect.stringContaining('Cancel this launch'),
+    );
+  }
+});

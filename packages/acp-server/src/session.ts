@@ -280,6 +280,7 @@ export class AcpSession {
   private skills: readonly SkillSummary[] = [];
   private driver: TurnDriver | undefined;
   private promptLaunchPending = false;
+  private promptLaunchCancelled = false;
   private readonly agentStartedTurnIds = new Set<number>();
   private readonly notifyTurnCandidates = new Set<number>();
   private readonly finishedCalls = new Map<string, SessionNotification>();
@@ -900,6 +901,7 @@ export class AcpSession {
     const startsSwarm = name === 'swarm' && command !== '' && command !== 'on' && command !== 'off';
     if (!startsGoal && !startsSwarm) return this.driveBuiltinCommandReserved(name, availableCommands, args);
     this.assertNoUnansweredPrompt();
+    this.promptLaunchCancelled = false;
     this.promptLaunchPending = true;
     try {
       return await this.driveBuiltinCommandReserved(name, availableCommands, args);
@@ -948,6 +950,18 @@ export class AcpSession {
       await this.agent.cancel();
     }
     if (typeof result !== 'string' && result.startObjective !== undefined) {
+      if (this.promptLaunchCancelled) {
+        const rollback = name === 'goal'
+          ? this.agent.pauseGoal()
+          : this.agent.setSwarmMode(false, 'task');
+        await rollback.catch((error: unknown) => {
+          log.warn('acp: cancelled launch cleanup failed', {
+            sessionId: this.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+        return { stopReason: 'cancelled' };
+      }
       const objective = result.startObjective;
       const promptId = randomUUID();
       return this.driveLaunch(promptId, () =>
@@ -1867,6 +1881,7 @@ export class AcpSession {
 
   cancelPrompt(): void {
     this.abortPendingPrompts();
+    if (this.promptLaunchPending) this.promptLaunchCancelled = true;
     for (const compaction of this.compactionPrompts) {
       compaction.cancelRequested = true;
       this.cancelCompaction(compaction);
