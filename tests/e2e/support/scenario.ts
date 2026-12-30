@@ -175,6 +175,8 @@ export interface McpServerHandle {
   unansweredInitializes(): number;
 }
 
+const LIKE_THE_SERVICE = { capabilities: ['thinking', 'always_thinking', 'image_in', 'video_in', 'tool_use', 'dynamically_loaded_tools'], supportEfforts: ['low', 'high', 'max'], defaultEffort: 'high' } as const;
+
 export interface ScenarioGit {
   readonly branches?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
@@ -1073,7 +1075,7 @@ class ScenarioSession {
     const kimi = options.kimiAccount === undefined ? undefined : await startKimiServices({ accessToken: SIGNED_IN_TOKEN, model, ...options.accountWeb });
     this.kimi = kimi;
     this.kimiOnly = options.kimiAccount === 'only';
-    const defaults = mergeKimiConfig(options.promptPrediction === undefined ? { promptPrediction: { enabled: false } } : {}, mergeKimiConfig(this.kimiOnly ? {} : fakeModelConfig(model, options.provider), kimi === undefined ? {} : NO_AUTO_TITLES));
+    const defaults = mergeKimiConfig(options.promptPrediction === undefined ? { promptPrediction: { enabled: false } } : {}, mergeKimiConfig(this.kimiOnly ? {} : fakeModelConfig(model, options.provider?.type === undefined || options.provider.type === 'kimi' ? { ...LIKE_THE_SERVICE, ...options.provider } : options.provider), kimi === undefined ? {} : NO_AUTO_TITLES));
     let config = mergeKimiConfig(defaults, options.config ?? {});
     this.configuredModel = configuredModelOf(config);
     await writeKimiConfig(home.dataDir, config, options.configFile);
