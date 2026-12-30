@@ -49,6 +49,7 @@ const ROUTES = {
   archiveSessions: 'custom',
   restoreSessions: 'custom',
   listImportableSessions: 'local',
+  importSession: 'session',
   importSessions: 'local',
   getAgentTurns: 'session',
   exportSession: 'session',

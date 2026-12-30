@@ -125,6 +125,10 @@ export default {
   copyDetails: 'Copy diagnostics',
   copied: 'Copied',
   wsTitle: 'Realtime connection error',
+  hiddenSessionPreview: {
+    banner: 'Previewing a background hidden session · Not in your session list yet',
+    promoteAction: 'Add to session list',
+  },
   goal: {
     alreadyExists: 'This session already has an active goal. Cancel it before starting a new one.',
     notFound: 'No goal to act on — it may have already finished or been cancelled.',

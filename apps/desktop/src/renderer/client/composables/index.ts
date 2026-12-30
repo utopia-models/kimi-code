@@ -112,6 +112,7 @@ export * from './useSessionWorktreeSync';
 export * from './useModelSwitching';
 export * from './usePromptPrediction';
 export * from './useInteractionNotifications';
+export * from './useHiddenSessionPromotion';
 export * from './useMainTurnLifecycle';
 export * from './useWorkspaceTrustState';
 export * from './useWorkspaceSkillsRefresh';

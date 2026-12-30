@@ -45,6 +45,7 @@ import {
   forkSessionRequestSchema,
   forkSessionResponseSchema,
   getSessionResponseSchema,
+  importSingleSessionBodySchema,
   restoreSessionResponseSchema,
   sessionCancelResponseSchema,
   sessionContinueResponseSchema,
@@ -127,6 +128,7 @@ const sessionActionDocs: Readonly<
   Record<Exclude<SessionAction, ExperimentalSessionAction>, SessionActionDoc>
 > = {
   fork: { response: forkSessionResponseSchema, body: forkSessionRequestSchema },
+  import: { response: getSessionResponseSchema, body: importSingleSessionBodySchema },
   compact: { response: compactSessionResponseSchema, body: compactSessionBodySchema },
   undo: {
     response: undoSessionResponseSchema,

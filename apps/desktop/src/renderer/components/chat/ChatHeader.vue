@@ -9,7 +9,7 @@ import { useSidebarTabs } from '../../core/composables';
 import { isMacosDesktop, sessionLinksSupported } from '../../core/lib';
 import { OpenInMenu } from '../../features';
 import { track } from '../../client/contracts';
-import { useSessionViews, useWorkspaceViews, useSessionActions, useSessionToasts, useActiveSession } from '../../client/composables';
+import { useSessionViews, useWorkspaceViews, useSessionActions, useSessionToasts, useActiveSession, useHiddenSessionPromotion } from '../../client/composables';
 import { sessionListStore } from '../../client/stores';
 import { sessionAccessStore } from '../../client/stores/sessionAccess';
 import { hostsStore } from '../../client/stores/hosts';
@@ -62,6 +62,7 @@ const {
   activeSessionPinned: pinned,
   activeSessionArchived: archived,
 } = useSessionViews();
+const { isActiveSessionHiddenPreview } = useHiddenSessionPromotion();
 const readOnlyBadgeVisible = computed(() => sessionAccessStore().isReadOnly(sessionId.value));
 const sessionInfoTooltip = computed(() =>
   props.sessionInfoEnabled ? t('header.hideSessionInfo') : t('header.showSessionInfo'),
@@ -91,7 +92,7 @@ const nativeMenu = registerBrowserOverlayMenu({
     const items: BrowserOverlayMenuItem[] = [
     ...(sessionId.value ? [
       { kind: 'item' as const, id: 'rename', label: t('header.renameSession'), icon: 'pencil' },
-      ...(!archived.value ? [{ kind: 'item' as const, id: 'pin', label: t(pinned.value ? 'header.unpinSession' : 'header.pinSession'), icon: pinned.value ? 'unpin' : 'pin' }] : []),
+      ...(!archived.value && !isActiveSessionHiddenPreview.value ? [{ kind: 'item' as const, id: 'pin', label: t(pinned.value ? 'header.unpinSession' : 'header.pinSession'), icon: pinned.value ? 'unpin' : 'pin' }] : []),
       { kind: 'item' as const, id: 'fork', label: t('header.forkSession'), icon: 'git-fork' },
       { kind: 'separator' as const },
     ] : []),
@@ -384,7 +385,7 @@ const isDev = import.meta.env.DEV;
             <Icon name="pencil" size="sm" />
             {{ t('header.renameSession') }}
           </MenuItem>
-          <MenuItem v-if="!archived" @click="togglePin">
+          <MenuItem v-if="!archived && !isActiveSessionHiddenPreview" @click="togglePin">
             <Icon :name="pinned ? 'unpin' : 'pin'" size="sm" />
             {{ pinned ? t('header.unpinSession') : t('header.pinSession') }}
           </MenuItem>

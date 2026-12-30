@@ -20,8 +20,8 @@ import { SubagentGrid } from '../../features';
 import { TodoCard } from '../../features';
 import { WorkPill } from '../../features';
 import { WorkPanelHead } from '../../features';
-import { Icon, IconButton, isImeKeyEvent, StatusDot } from '../../ui';
-import { useApprovalActions, useConfirmDialog, useTaskActions, useGoalActions, useConversationViews, useActiveSession, useMainComposerEvents, useSessionModes } from '../../client/composables';
+import { Icon, IconButton, isImeKeyEvent, StatusDot, Button } from '../../ui';
+import { useApprovalActions, useConfirmDialog, useTaskActions, useGoalActions, useConversationViews, useActiveSession, useMainComposerEvents, useSessionModes, useHiddenSessionPromotion } from '../../client/composables';
 import { sessionAccessStore, tasksStore, warningsStore } from '../../client/stores';
 import { panelApiKey } from '../../client/panel';
 import { MobilePredictionHostKey } from '../../client/contracts';
@@ -119,6 +119,19 @@ const readOnlyBannerText = computed(() => {
   return t('warnings.sessionOccupied.readOnlyBannerInUse', { owner, pid: holder.pid });
 });
 const readOnlyBannerBusy = ref(false);
+const { isActiveSessionHiddenPreview, promoteSession } = useHiddenSessionPromotion();
+const promoteBannerBusy = ref(false);
+
+async function onPromoteHiddenSession(): Promise<void> {
+  const sid = activeSessionId.value;
+  if (!sid || promoteBannerBusy.value) return;
+  promoteBannerBusy.value = true;
+  try {
+    await promoteSession(sid, { activate: true });
+  } finally {
+    promoteBannerBusy.value = false;
+  }
+}
 
 async function onReloadReadOnlySession(): Promise<void> {
   const sid = activeSessionId.value;
@@ -755,6 +768,29 @@ defineExpose({ loadForEdit, fillDraft, rememberInHistory, insertQuote, insertScr
         :busy-action="worktreeBusyAction"
         @action="runWorktreeAction"
       />
+      <div
+        v-if="isActiveSessionHiddenPreview && !composerHidden"
+        class="hidden-session-preview-banner"
+        role="status"
+      >
+        <span class="hidden-session-preview-banner__icon" aria-hidden="true">
+          <Icon name="eye" size="sm" />
+        </span>
+        <span class="hidden-session-preview-banner__text">
+          {{ t('warnings.hiddenSessionPreview.banner') }}
+        </span>
+        <span class="hidden-session-preview-banner__actions">
+          <Button
+            variant="primary"
+            size="xs"
+            :loading="promoteBannerBusy"
+            :disabled="promoteBannerBusy"
+            @click="onPromoteHiddenSession"
+          >
+            {{ t('warnings.hiddenSessionPreview.promoteAction') }}
+          </Button>
+        </span>
+      </div>
       <SessionAccessBanner
         v-if="isSessionReadOnly && !composerHidden"
         :text="readOnlyBannerText"
@@ -1006,6 +1042,39 @@ defineExpose({ loadForEdit, fillDraft, rememberInHistory, insertQuote, insertScr
 
 .dock-approval {
   margin-top: 8px;
+}
+
+.hidden-session-preview-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  min-height: 40px;
+  padding: 6px 10px 6px 12px;
+  margin: 0 var(--dock-inline-right, 0px) 8px var(--dock-inline-left, 0px);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--color-surface);
+  color: var(--color-text);
+  position: relative;
+  z-index: 1;
+}
+.hidden-session-preview-banner__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-text-muted);
+}
+.hidden-session-preview-banner__text {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-xs, 12px);
+  line-height: 18px;
+  color: var(--color-text-muted);
+}
+.hidden-session-preview-banner__actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2, 8px);
 }
 
 .chat-dock.has-approval,
