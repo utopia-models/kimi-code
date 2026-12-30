@@ -634,7 +634,7 @@ test('dispatches native goal and swarm controls over ACP', T, async ({ openEdito
   const commands = commandUpdate?.sessionUpdate === 'available_commands_update' ? commandUpdate.availableCommands : [];
   expect(commands.map((command) => command.name)).toEqual(expect.arrayContaining(['goal', 'swarm']));
 
-  model.script(updateGoal('complete'));
+  model.script(updateGoal('complete'), say('Goal complete.'));
   expect(await session.prompt('/goal Prove the real output.')).toEqual({ stopReason: 'end_turn' });
   expect(session.shownTexts().join('\n')).toContain('Goal active: Prove the real output.');
   expect(await session.prompt('/goal status')).toEqual({ stopReason: 'end_turn' });
@@ -645,6 +645,10 @@ test('dispatches native goal and swarm controls over ACP', T, async ({ openEdito
   expect(await session.prompt('/swarm off')).toEqual({ stopReason: 'end_turn' });
   expect(session.shownTexts().at(-1)).toBe('Swarm mode off.');
 
-  expect(await session.prompt('/swarm Check the result.')).toEqual({ stopReason: 'end_turn' });
-  expect(session.shownTexts().join('\n')).toContain('Swarm task started: Check the result.');
+  const swarmSession = await editor.openSession();
+  model.script(say('Swarm task complete.'));
+  expect(await swarmSession.prompt('/swarm Check the result.')).toEqual({ stopReason: 'end_turn' });
+  expect(swarmSession.shownTexts().join('\n')).toContain('Swarm task started: Check the result.');
+  expect(swarmSession.shownTexts().join('\n')).toContain('Swarm task complete.');
+  expect(model.requests('main').at(-1)?.texts('user').join('\n')).toContain('Check the result.');
 });

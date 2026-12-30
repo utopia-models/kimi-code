@@ -893,9 +893,9 @@ export class AcpSession {
     availableCommands: readonly AvailableCommand[],
     args: string,
   ): Promise<PromptResponse> {
-    let text: string;
+    let result: Awaited<ReturnType<typeof runBuiltinSlashCommand>>;
     try {
-      text = await runBuiltinSlashCommand(
+      result = await runBuiltinSlashCommand(
         name,
         {
           klient: this.klient,
@@ -916,17 +916,19 @@ export class AcpSession {
         command: name,
         error: error instanceof Error ? error.message : String(error),
       });
-      text = builtinCommandFailure(name, error);
+      result = builtinCommandFailure(name, error);
     }
+    const text = typeof result === 'string' ? result : result.text;
     await this.conn.sessionUpdate(this.localMessage(text));
-    if (name === 'goal' && ['pause', 'clear', 'cancel'].includes(args.trim().toLowerCase()) && this.hasRunningTurn()) {
+    const action = args.trim().toLowerCase();
+    const lifecycleSucceeded =
+      (action === 'pause' && text.startsWith('Goal paused:')) ||
+      (['clear', 'cancel'].includes(action) && text === 'Goal cleared.');
+    if (name === 'goal' && lifecycleSucceeded && this.hasRunningTurn()) {
       await this.agent.cancel();
     }
-    const goalAction = name === 'goal' ? (args.trim().split(/\s/, 1)[0]?.toLowerCase() ?? '') : '';
-    const startsGoal = !['', 'status', 'pause', 'resume', 'clear', 'cancel'].includes(goalAction);
-    if (name === 'goal' && startsGoal && text.startsWith('Goal active:')) {
-      const command = args.trim();
-      const objective = goalAction === 'replace' ? command.slice(goalAction.length).trim() : command;
+    if (typeof result !== 'string' && result.startObjective !== undefined) {
+      const objective = result.startObjective;
       const promptId = randomUUID();
       return this.driveLaunch(promptId, () =>
         this.agent.prompt({ input: [{ type: 'text', text: objective }], promptId }),
