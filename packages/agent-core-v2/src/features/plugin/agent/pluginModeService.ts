@@ -295,7 +295,7 @@ export async function setAgentPluginModes(
 export class AgentPluginModeService extends Service implements IAgentPluginModeService {
   declare readonly _serviceBrand: undefined;
 
-  private lastPublished: string | undefined;
+  private lastPublished = '[]';
   private configured = false;
 
   constructor(

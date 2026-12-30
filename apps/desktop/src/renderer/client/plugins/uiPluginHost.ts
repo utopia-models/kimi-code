@@ -7646,14 +7646,12 @@ const pluginSlashCommands: ComputedRef<SlashCommand[]> = computed(() => {
       return {
         name: cmd.slashName,
         desc: cmd.description,
-        isSkill: true,
         ...(cmd.noArgs ? { noArgs: true } : {}),
       };
     }
     return {
       name: `/${cmd.pluginId}:${cmd.name}`,
       desc: `[${cmd.pluginDisplayName}] ${cmd.description}`,
-      isSkill: true,
       ...(cmd.noArgs ? { noArgs: true } : {}),
     };
   });
