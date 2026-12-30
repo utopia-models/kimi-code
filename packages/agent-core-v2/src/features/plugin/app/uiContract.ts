@@ -848,6 +848,19 @@ export type PluginAgentSessionEvent =
   | { type: 'text'; text: string }
   | { type: 'text_delta'; text: string }
   | {
+      type: 'tool';
+      id: string;
+      name?: string;
+      title?: string;
+      kind?: string;
+      input?: unknown;
+      locations?: Array<{ path: string; line?: number }>;
+      diff?: { path: string; oldText?: string; newText: string };
+      outputText?: string;
+      status?: 'pending' | 'in_progress' | 'completed' | 'failed';
+      isError?: boolean;
+    }
+  | {
       type: 'tool_start';
       id?: string;
       toolCallId?: string;
@@ -936,6 +949,7 @@ export interface PluginAgentQuestionResponse {
 export interface PluginAgentSessionBridge {
   readonly sessionId: string;
   readonly agentId: string;
+  readonly persistence?: string;
   readonly externalSessionId?: string;
   emit(event: PluginAgentSessionEvent): void;
   requestApproval(req: PluginAgentApprovalRequest): Promise<PluginAgentApprovalResponse>;
@@ -952,11 +966,13 @@ export interface PluginAgentTurnInput {
   permissionMode: string;
   resetSession: boolean;
   priorContext: string;
+  persistence?: string;
   prompt: PluginAgentPromptBlock[];
   signal: AbortSignal;
 }
 
 export interface PluginAgentTurnResult {
+  persistence?: string;
   externalSessionId?: string;
   text?: string;
   stopReason?: string;
@@ -972,6 +988,7 @@ export interface PluginAgentSteerResult {
 }
 
 export interface PluginAgentCompactResult {
+  persistence?: string;
   externalSessionId?: string;
   unsupported?: boolean;
 }
@@ -993,12 +1010,54 @@ export interface RegisterPluginAgentSpec {
   ): PluginAgentSessionController | Promise<PluginAgentSessionController>;
 }
 
+export interface AcpLaunchContext {
+  sessionId: string;
+  agentId: string;
+  cwd: string;
+  workspaceRoot: string;
+  modelId: string;
+  wireModel: string;
+  effort: string;
+  permissionMode: string;
+  persistence?: string;
+}
+
+export interface AcpLaunchSpec {
+  command: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+}
+
+export interface RegisterPluginAcpAgentSpec {
+  id: string;
+  name: string;
+  models: PluginAgentModelSpec[];
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  resolveLaunch?: (ctx: AcpLaunchContext) => AcpLaunchSpec | Promise<AcpLaunchSpec>;
+  resolveAuthFallbackLaunch?: (
+    ctx: AcpLaunchContext,
+  ) => AcpLaunchSpec | undefined | Promise<AcpLaunchSpec | undefined>;
+  onOutputLine?: (info: {
+    stream: 'stderr' | 'stdout';
+    line: string;
+    emit: (ev: PluginAgentSessionEvent) => void;
+  }) => void;
+  onTurnEnd?: (info: {
+    stopReason?: string;
+    lastText: string;
+  }) => { failed: true; message: string } | void;
+}
+
 export interface PluginNodeHost {
   getSettings(): Promise<Record<string, unknown>>;
   onSettingsChange(listener: (nextSettings: Record<string, unknown>) => void): { dispose(): void };
   setDiagnostics(items: Array<{ severity: 'info' | 'warn' | 'error'; message: string }>): Promise<void>;
   agents: {
     register(spec: RegisterPluginAgentSpec): Promise<{ dispose(): void }>;
+    registerAcp(spec: RegisterPluginAcpAgentSpec): Promise<{ dispose(): void }>;
     unregister(id: string): Promise<void>;
   };
 }

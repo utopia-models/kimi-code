@@ -240,6 +240,7 @@ export * from '#/features/plugin/app/uiGovernance';
 export * from '#/features/plugin/app/workspaceReadonly';
 export * from '#/features/plugin/app/runtimeTools';
 export * from '#/features/plugin/app/runtimeProviders';
+export * from '#/agent/acp/acpStdioClient';
 export * from '#/agent/acp/externalHarnessProjector';
 export * from '#/agent/acp/acpTurnRunnerService';
 export * from '#/features/plugin/app/types';

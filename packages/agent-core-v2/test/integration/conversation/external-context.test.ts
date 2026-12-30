@@ -1,4 +1,5 @@
 import { deferred } from '@moonshot-ai/testkit/fixtures';
+import { say } from '@moonshot-ai/testkit/model';
 import { expect, test as base, vi } from 'vitest';
 
 import { IAcpTurnRunnerService } from '#/agent/acp/acpTurnRunnerService';
@@ -22,13 +23,14 @@ import { APIContextOverflowError } from '#/features/providerCatalog/catalog/erro
 import { IProviderCatalogService } from '#/features/providerCatalog/catalog/providerCatalogService';
 import { IAgentTodoService } from '#/features/todo/todoService';
 
-import { appServices, testkitAgentFixtures, type TestkitAgentFixtures } from '../../harness';
+import { appServices, MOCK_PROVIDER, testkitAgentFixtures, type TestkitAgentFixtures } from '../../harness';
 
 interface RecordedAgentCall {
   readonly kind: 'turn' | 'compact' | 'steer';
   readonly sessionId: string;
   readonly providerId: string;
   readonly pluginId: string;
+  readonly persistence?: string;
   readonly externalSessionId?: string;
   readonly turn?: Omit<PluginAgentTurnInput, 'signal'>;
   readonly instruction?: string;
@@ -74,12 +76,13 @@ const openAgentSession = vi.fn(async (session: OpenPluginAgentSessionInput): Pro
       return closed;
     },
     send: async (turn, signal) => {
+      const p = session.persistence ?? session.externalSessionId;
       calls.push({
         kind: 'turn',
         sessionId: session.sessionId,
         providerId: session.providerId,
         pluginId: session.pluginId,
-        ...(session.externalSessionId !== undefined ? { externalSessionId: session.externalSessionId } : {}),
+        ...(p !== undefined ? { persistence: p, externalSessionId: p } : {}),
         turn,
       });
       return sendHandler(turn, { session, signal });
@@ -95,12 +98,13 @@ const openAgentSession = vi.fn(async (session: OpenPluginAgentSessionInput): Pro
       return steerHandler(steerInput, { session });
     },
     compact: async (instruction, signal) => {
+      const p = session.persistence ?? session.externalSessionId;
       calls.push({
         kind: 'compact',
         sessionId: session.sessionId,
         providerId: session.providerId,
         pluginId: session.pluginId,
-        ...(session.externalSessionId !== undefined ? { externalSessionId: session.externalSessionId } : {}),
+        ...(p !== undefined ? { persistence: p, externalSessionId: p } : {}),
         instruction,
       });
       return compactHandler(instruction, { session, signal });
@@ -159,13 +163,13 @@ test('native context survives runner restart and manual compaction without repla
   sendHandler = async (_turn, { session }) => {
     session.onEvent({ type: 'usage', inputTokens: 100_000, outputTokens: 400 });
     session.onEvent({ type: 'context_usage', usedTokens: 31_900, maxTokens: 40_000 });
-    return { text: 'First reply', externalSessionId: 'original' };
+    return { text: 'First reply', persistence: 'original' };
   };
   compactHandler = async (_instruction, { session }) => {
     session.onEvent({ type: 'compaction', status: 'in_progress' });
     session.onEvent({ type: 'compaction', status: 'completed' });
     session.onEvent({ type: 'context_usage', usedTokens: 240, maxTokens: 40_000 });
-    return { externalSessionId: 'replacement' };
+    return { persistence: 'replacement' };
   };
 
   await prompt('First question');
@@ -185,36 +189,102 @@ test('native context survives runner restart and manual compaction without repla
   expect(calls).toHaveLength(3);
   expect(calls[2]).toMatchObject({
     kind: 'turn',
+    persistence: 'replacement',
     externalSessionId: 'replacement',
-    turn: expect.objectContaining({ priorContext: '', resetSession: false }),
+    turn: expect.objectContaining({ priorContext: '', resetSession: false, persistence: 'replacement' }),
   });
 });
 
-test('resumes with only the unsynced tail and rebuilds the full history once on a preflight miss', async ({ agent }) => {
+test('switches seamlessly across Kimi -> External Agent A -> Kimi -> External Agent B -> External Agent A reusing request.content.messages', async ({
+  agent,
+  model,
+}) => {
+  const prompt = await setup(agent);
+  const builtInModelId = MOCK_PROVIDER.model;
+  calls = [];
+  await agent.rpc.setModel({ model: builtInModelId });
+
+  model.script(
+    say('Kimi reply-101'),
+    say('Kimi reply-303 after Agent A'),
+    say('Kimi final summary-606'),
+  );
+
+  sendHandler = async (turn) => {
+    if (turn.modelId === 'test' && calls.at(-1)?.providerId === 'example') {
+      return {
+        text: calls.filter((c) => c.providerId === 'example').length === 1 ? 'Agent A reply-202' : 'Agent A reply-505',
+        persistence: calls.filter((c) => c.providerId === 'example').length === 1 ? 'agent_a_s1' : 'agent_a_s2',
+      };
+    }
+    return { text: 'Agent B reply-404', persistence: 'agent_b_s1' };
+  };
+
+  await prompt('Kimi seed alpha-101');
+
+  await agent.rpc.setModel({ model: 'example/test' });
+  await prompt('Ask Agent A step 2');
+  expect(calls[0]!.turn).toMatchObject({
+    resetSession: true,
+    prompt: [{ type: 'text', text: 'Ask Agent A step 2' }],
+  });
+  expect(calls[0]!.turn!.priorContext).toMatch(/Kimi seed alpha-101[\s\S]*Kimi reply-101/);
+
+  await agent.rpc.setModel({ model: builtInModelId });
+  await prompt('Ask Kimi step 3');
+
+  await agent.rpc.setModel({ model: 'other/test' });
+  await prompt('Ask Agent B step 4');
+  expect(calls[1]!.turn).toMatchObject({
+    resetSession: true,
+    prompt: [{ type: 'text', text: 'Ask Agent B step 4' }],
+  });
+  expect(calls[1]!.turn!.priorContext).toMatch(
+    /Kimi seed alpha-101[\s\S]*Kimi reply-101[\s\S]*Ask Agent A step 2[\s\S]*Agent A reply-202[\s\S]*Ask Kimi step 3[\s\S]*Kimi reply-303 after Agent A/,
+  );
+
+  await agent.rpc.setModel({ model: 'example/test' });
+  await prompt('Ask Agent A again step 5');
+  expect(calls[2]!.turn).toMatchObject({
+    resetSession: true,
+    prompt: [{ type: 'text', text: 'Ask Agent A again step 5' }],
+  });
+  expect(calls[2]!.turn!.priorContext).toMatch(
+    /Agent A reply-202[\s\S]*Kimi reply-303 after Agent A[\s\S]*Agent B reply-404/,
+  );
+  expect(calls).toHaveLength(3);
+
+  await agent.rpc.setModel({ model: builtInModelId });
+  await prompt('Final Kimi summary step 6');
+});
+
+test('resumes same external agent natively and rebuilds full history once on preflight sessionMissing', async ({
+  agent,
+}) => {
   const prompt = await setup(agent);
   const queue: Array<() => PluginAgentTurnResult> = [
-    () => ({ text: 'original answer', externalSessionId: 'saved' }),
-    () => ({ text: 'intermediate answer', externalSessionId: 'other_saved' }),
+    () => ({ text: 'original answer', persistence: 'saved_1' }),
     () => ({ sessionMissing: true }),
-    () => ({ text: 'restored answer', externalSessionId: 'fresh' }),
+    () => ({ text: 'restored answer', persistence: 'fresh_2' }),
   ];
   sendHandler = async () => queue.shift()!();
 
   await prompt('original question');
-  await agent.rpc.setModel({ model: 'other/test' });
-  await prompt('intermediate question');
-  await agent.rpc.setModel({ model: 'example/test' });
+  await agent.get(IAcpTurnRunnerService).closeAll();
   await prompt('new question');
 
-  expect(calls).toHaveLength(4);
-  expect(calls[2]!.turn).toMatchObject({ resetSession: false });
-  expect(calls[2]!.turn!.priorContext).toContain('intermediate answer');
-  expect(calls[2]!.turn!.priorContext).not.toContain('original answer');
-  expect(calls[3]!.turn).toMatchObject({
+  expect(calls).toHaveLength(3);
+  expect(calls[1]!.turn).toMatchObject({
+    resetSession: false,
+    priorContext: '',
+    persistence: 'saved_1',
+    prompt: [{ type: 'text', text: 'new question' }],
+  });
+  expect(calls[2]!.turn).toMatchObject({
     resetSession: true,
     prompt: [{ type: 'text', text: 'new question' }],
   });
-  expect(calls[3]!.turn!.priorContext).toMatch(/original question[\s\S]*original answer[\s\S]*intermediate answer/);
+  expect(calls[2]!.turn!.priorContext).toMatch(/original question[\s\S]*original answer/);
 });
 
 test('does not resend after output even if the controller reports a missing session', async ({ agent }) => {
@@ -222,7 +292,7 @@ test('does not resend after output even if the controller reports a missing sess
   let step = 0;
   sendHandler = async (_turn, { session }) => {
     step += 1;
-    if (step === 1) return { text: 'done', externalSessionId: 'saved' };
+    if (step === 1) return { text: 'done', persistence: 'saved' };
     session.onEvent({ type: 'text', text: 'started' });
     return { sessionMissing: true };
   };
@@ -232,38 +302,34 @@ test('does not resend after output even if the controller reports a missing sess
 });
 
 test.for(['small/test', 'example/mini'])(
-  'summarizes every fragment for %s without sending the new task to the summarizer',
+  'trims over-budget priorContext deterministically for %s without issuing extra LLM compaction requests',
   async (target, { agent }) => {
     const prompt = await setup(agent);
-    const history = `START ${'example '.repeat(2200)} END`;
-    let first = true;
-    sendHandler = async (_turn, { session }) => {
-      if (first) {
-        first = false;
-        return { text: history, externalSessionId: 'saved' };
-      }
-      if (session.sessionId.includes('__compaction_')) {
-        return { text: '<summary>Retain the plan.</summary>' };
-      }
-      return { text: 'done', externalSessionId: 'small' };
+    let turnNum = 0;
+    sendHandler = async () => {
+      turnNum += 1;
+      if (turnNum === 1) return { text: `EARLY_DETAIL ${'alpha '.repeat(1200)}`, persistence: 'p1' };
+      if (turnNum === 2) return { text: `MIDDLE_DETAIL ${'beta '.repeat(1200)}`, persistence: 'p1' };
+      if (turnNum === 3) return { text: 'LATEST_RETAINED_ANSWER ready for switch', persistence: 'p1' };
+      return { text: 'switched target ok', persistence: 'p_small' };
     };
 
-    await prompt('review the plan');
+    await prompt('FIRST_REAL_USER_ANCHOR build dual track');
+    await prompt('MIDDLE_OMITTED_QUESTION old details');
+    await prompt('RECENT_KEPT_QUESTION final check');
     await agent.rpc.setModel({ model: target });
-    await prompt('next task');
+    await prompt('next task on small window');
 
-    const last = calls.length - 1;
-    expect(last).toBeGreaterThan(2);
-    const fragments = calls.slice(1, last).map((entry) => {
-      expect(entry.sessionId).not.toBe(calls[last]!.sessionId);
-      const firstBlock = entry.turn!.prompt[0]!;
-      const text = firstBlock.type === 'text' ? firstBlock.text : '';
-      expect(text).not.toContain('next task');
-      return text.split('<transcript>')[1]!.split('</transcript>')[0];
-    });
-    expect(fragments.join('')).toContain(history);
-    expect(calls[last]!.turn!.priorContext).toContain('Retain the plan.');
-    expect(calls[last]!.turn!.prompt).toEqual([{ type: 'text', text: 'next task' }]);
+    expect(calls).toHaveLength(4);
+    expect(calls.some((c) => c.sessionId.includes('__compaction_'))).toBe(false);
+    const switchedTurn = calls[3]!.turn!;
+    expect(switchedTurn.resetSession).toBe(true);
+    expect(switchedTurn.prompt).toEqual([{ type: 'text', text: 'next task on small window' }]);
+    expect(switchedTurn.priorContext).toContain('FIRST_REAL_USER_ANCHOR build dual track');
+    expect(switchedTurn.priorContext).toContain('[...earlier conversation turns omitted to fit context budget...]');
+    expect(switchedTurn.priorContext).toContain('RECENT_KEPT_QUESTION final check');
+    expect(switchedTurn.priorContext).toContain('LATEST_RETAINED_ANSWER ready for switch');
+    expect(switchedTurn.priorContext).not.toContain('MIDDLE_OMITTED_QUESTION old details');
   },
 );
 
@@ -271,7 +337,7 @@ test.for(['failed', 'cancelled'] as const)(
   'keeps history and never falls back after native compaction is %s',
   async (status, { agent }) => {
     const prompt = await setup(agent);
-    sendHandler = async () => ({ text: 'done', externalSessionId: 'saved' });
+    sendHandler = async () => ({ text: 'done', persistence: 'saved' });
     compactHandler = async (_instruction, { session }) => {
       session.onEvent({ type: 'compaction', status });
       return {};
@@ -293,7 +359,7 @@ test('uses a separate summary when controller.compact returns unsupported: true'
     if (session.sessionId.includes('__compaction_')) {
       return { text: '<summary>Keep item 708.</summary>' };
     }
-    return { text: calls.length === 1 ? 'done' : 'continued', externalSessionId: 'saved' };
+    return { text: calls.length === 1 ? 'done' : 'continued', persistence: 'saved' };
   };
   compactHandler = async () => ({ unsupported: true });
 
@@ -318,7 +384,7 @@ test('falls back to full summary compaction when intervening turns from another 
     if (session.sessionId.includes('__compaction_')) {
       return { text: '<summary>Retained new decision.</summary>' };
     }
-    return { text: calls.length === 1 ? 'original answer' : 'new decision', externalSessionId: 'saved' };
+    return { text: calls.length === 1 ? 'original answer' : 'new decision', persistence: 'saved' };
   };
 
   await prompt('first');
@@ -341,14 +407,14 @@ test('does not compact or retry native context overflow even after restoring the
   let step = 0;
   sendHandler = async () => {
     step += 1;
-    if (step === 1) return { text: 'saved', externalSessionId: 'saved' };
+    if (step === 1) return { text: 'saved', persistence: 'saved' };
     throw new APIContextOverflowError(400, 'Context length exceeded');
   };
   await prompt('first');
   await agent.get(IAcpTurnRunnerService).closeAll();
   await prompt('next', 'failed');
   expect(calls).toHaveLength(2);
-  expect(calls[1]).toMatchObject({ externalSessionId: 'saved' });
+  expect(calls[1]).toMatchObject({ persistence: 'saved', externalSessionId: 'saved' });
 });
 
 test('interrupts a running external tool and awaits controller.cancel before ending the turn', async ({ agent }) => {
@@ -362,8 +428,8 @@ test('interrupts a running external tool and awaits controller.cancel before end
   };
   sendHandler = async (_turn, { session, signal }) => {
     externalSignal = signal;
-    session.onEvent({ type: 'tool_start', name: 'Bash', id: 'running', input: { CommandLine: 'pwd' } });
-    session.onEvent({ type: 'tool_update', id: 'running', outputText: 'started' });
+    session.onEvent({ type: 'tool', name: 'Bash', id: 'running', input: { CommandLine: 'pwd' }, status: 'in_progress' });
+    session.onEvent({ type: 'tool', id: 'running', outputText: 'started', status: 'in_progress' });
     await new Promise<void>((resolve) => signal!.addEventListener('abort', () => resolve(), { once: true }));
     return { stopReason: 'cancelled' };
   };
@@ -378,11 +444,11 @@ test('interrupts a running external tool and awaits controller.cancel before end
   expect(calls).toHaveLength(1);
 });
 
-test('isolates session IDs across plugins under the same provider id', async ({ agent }) => {
+test('isolates persistence across plugins under the same provider id', async ({ agent }) => {
   const prompt = await setup(agent);
   sendHandler = async () => ({
     text: calls.length === 1 ? 'first reply' : 'second reply',
-    externalSessionId: calls.length === 1 ? 'previous' : 'new',
+    persistence: calls.length === 1 ? 'previous' : 'new',
   });
   await prompt('first');
   const catalog = agent.get(IProviderCatalogService);
@@ -398,51 +464,20 @@ test('isolates session IDs across plugins under the same provider id', async ({ 
     pluginId: 'other-plugin',
     turn: expect.objectContaining({ resetSession: true }),
   });
-  expect(calls[1]!.externalSessionId).toBeUndefined();
+  expect(calls[1]!.persistence).toBeUndefined();
   expect(calls[1]!.turn!.priorContext).toContain('first reply');
 });
 
-test('budgets a resumed handoff against the measured free window and rebuilds against an empty one', async ({
+test('keeps an unanswered task from another provider out of the new prompt and resets with full priorContext', async ({
   agent,
 }) => {
-  const prompt = await setup(agent);
-  const tail = `start ${'detail '.repeat(1400)} end`;
-  let step = 0;
-  sendHandler = async (_turn, { session }) => {
-    step += 1;
-    if (step === 1) {
-      session.onEvent({ type: 'context_usage', usedTokens: 7000, maxTokens: 8000 });
-      return { text: 'first reply', externalSessionId: 'saved' };
-    }
-    if (step === 2) return { text: tail, externalSessionId: 'other_saved' };
-    if (session.sessionId.includes('__compaction_')) return { text: '<summary>Preserve the tail</summary>' };
-    if (step === 4) return { sessionMissing: true };
-    return { text: 'rebuilt', externalSessionId: 'fresh' };
-  };
-  await prompt('first');
-  await agent.rpc.setModel({ model: 'other/test' });
-  await prompt('second');
-  await agent.rpc.setModel({ model: 'example/test' });
-  await prompt('third');
-
-  const summaryPrompt = calls[2]!.turn!.prompt[0]!;
-  expect(summaryPrompt.type === 'text' ? summaryPrompt.text : '').toContain(tail);
-  expect(calls[3]!.turn).toMatchObject({ resetSession: false });
-  expect(calls[3]!.turn!.priorContext).toContain('Preserve the tail');
-  expect(calls[4]!.turn).toMatchObject({ resetSession: true });
-  expect(calls[4]!.turn!.priorContext).toContain('first reply');
-  expect(calls[4]!.turn!.priorContext).toContain(tail);
-  expect(calls).toHaveLength(5);
-});
-
-test('keeps an unanswered task from another provider out of the new prompt after restart', async ({ agent }) => {
   const prompt = await setup(agent);
   let step = 0;
   sendHandler = async () => {
     step += 1;
-    if (step === 1) return { text: 'first reply', externalSessionId: 'saved' };
+    if (step === 1) return { text: 'first reply', persistence: 'saved' };
     if (step === 2) throw new Error('Disconnected after submitting the request');
-    return { text: 'last reply', externalSessionId: 'saved' };
+    return { text: 'last reply', persistence: 'saved_rebuilt' };
   };
   await prompt('start');
   await agent.rpc.setModel({ model: 'other/test' });
@@ -452,15 +487,11 @@ test('keeps an unanswered task from another provider out of the new prompt after
   await prompt('check status only');
 
   expect(calls).toHaveLength(3);
-  expect(calls[2]).toMatchObject({
-    externalSessionId: 'saved',
-    turn: expect.objectContaining({
-      resetSession: false,
-      prompt: [{ type: 'text', text: 'check status only' }],
-    }),
+  expect(calls[2]!.turn).toMatchObject({
+    resetSession: true,
+    prompt: [{ type: 'text', text: 'check status only' }],
   });
-  expect(calls[2]!.turn!.priorContext).toContain('perform the deployment');
-  expect(calls[2]!.turn!.priorContext).not.toContain('first reply');
+  expect(calls[2]!.turn!.priorContext).toMatch(/start[\s\S]*first reply[\s\S]*perform the deployment/);
 });
 
 test('delivers queued steering messages in order when controller.steer is unavailable', async ({ agent }) => {
@@ -471,13 +502,13 @@ test('delivers queued steering messages in order when controller.steer is unavai
   sendHandler = async (_turn, { session }) => {
     step += 1;
     if (step === 1) {
-      session.onEvent({ type: 'tool_start', name: 'Bash', id: 'work', input: { command: 'pwd' } });
-      session.onEvent({ type: 'tool_update', id: 'work', outputText: 'started' });
+      session.onEvent({ type: 'tool', name: 'Bash', id: 'work', input: { command: 'pwd' }, status: 'in_progress' });
+      session.onEvent({ type: 'tool', id: 'work', outputText: 'started', status: 'in_progress' });
       await release.promise;
-      session.onEvent({ type: 'tool_end', id: 'work', status: 'completed', outputText: 'started\ndone' });
-      return { text: 'original finished', externalSessionId: 'running' };
+      session.onEvent({ type: 'tool', id: 'work', status: 'completed', outputText: 'started\ndone' });
+      return { text: 'original finished', persistence: 'running' };
     }
-    return { text: 'followed both', externalSessionId: 'running' };
+    return { text: 'followed both', persistence: 'running' };
   };
   const started = agent.once('tool.updated');
   await agent.rpc.prompt({ input: [{ type: 'text', text: 'original task' }] });
@@ -500,11 +531,11 @@ test('forwards live steering directly to controller.steer within the active turn
   hasSteerFlag = true;
   const release = deferred();
   sendHandler = async (_turn, { session }) => {
-    session.onEvent({ type: 'tool_start', name: 'Bash', id: 'work', input: { command: 'sleep 1' } });
-    session.onEvent({ type: 'tool_update', id: 'work', outputText: 'running' });
+    session.onEvent({ type: 'tool', name: 'Bash', id: 'work', input: { command: 'sleep 1' }, status: 'in_progress' });
+    session.onEvent({ type: 'tool', id: 'work', outputText: 'running', status: 'in_progress' });
     await release.promise;
-    session.onEvent({ type: 'tool_end', id: 'work', status: 'completed', outputText: 'done' });
-    return { text: 'incorporated live steer', externalSessionId: 'steered_sess' };
+    session.onEvent({ type: 'tool', id: 'work', status: 'completed', outputText: 'done' });
+    return { text: 'incorporated live steer', persistence: 'steered_sess' };
   };
   steerHandler = async () => {
     release.resolve();
@@ -537,7 +568,7 @@ test('projects session.emit todos and notification into native session state', a
       body: 'Completed background analysis.',
       severity: 'info',
     });
-    return { text: 'Done with updates.', externalSessionId: 'saved' };
+    return { text: 'Done with updates.', persistence: 'saved' };
   };
 
   const notifications: ContextAppendMessage[] = [];
@@ -564,7 +595,7 @@ test('skips a queued plain compact after automatic compaction in turn zero', asy
     started.resolve();
     await release.promise;
     session.onEvent({ type: 'compaction', status: 'completed' });
-    return { text: 'ready', externalSessionId: 'saved' };
+    return { text: 'ready', persistence: 'saved' };
   };
   await agent.rpc.prompt({ input: [{ type: 'text', text: 'start' }] });
   await started.promise;
@@ -585,7 +616,7 @@ test.for(['Plain handoff', '<summary>Plain handoff'])(
     hasCompactFlag = false;
     sendHandler = async (_turn, { session }) => {
       if (session.sessionId.includes('__compaction_')) return { text, stopReason: 'end_turn' };
-      return { text: 'reply', externalSessionId: 'saved' };
+      return { text: 'reply', persistence: 'saved' };
     };
     await prompt('first');
     await agent.rpc.beginCompaction({});
@@ -596,18 +627,3 @@ test.for(['Plain handoff', '<summary>Plain handoff'])(
     expect(JSON.stringify(summary)).not.toContain('<summary>');
   },
 );
-
-test.for(['plain', '<summary>unfinished'])('rejects an incomplete internal handoff: %s', async (text, { agent }) => {
-  const prompt = await setup(agent);
-  sendHandler = async (_turn, { session }) => {
-    if (session.sessionId.includes('__compaction_')) return { text, stopReason: 'end_turn' };
-    return { text: 'history '.repeat(2400), externalSessionId: 'saved' };
-  };
-  await prompt('first');
-  await agent.rpc.setModel({ model: 'small/test' });
-  await prompt('new task', 'failed');
-  expect(calls).toHaveLength(2);
-  expect(calls[1]!.sessionId).toContain('__compaction_');
-  const firstPrompt = calls[1]!.turn!.prompt[0]!;
-  expect(firstPrompt.type === 'text' ? firstPrompt.text : '').not.toContain('new task');
-});

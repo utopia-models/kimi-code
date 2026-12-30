@@ -200,58 +200,122 @@ Kimi Code never executes plugin JavaScript directly inside the host `kap-server`
   - `"hooks:register"`: Subscribe to lifecycle hooks (`ctx.hooks.on`, including `{ appendToolOutput }` on `PostToolUse`—appended after the full tool result without dropping content beyond the 2,000-character hook preview, subject to the engine's overall 50,000-character tool output cap—and bounded-await `{ additionalContext }` injection on `PostToolBatch`).
   - `"commands:register"`: Register runtime slash commands (`ctx.commands.register`).
   - `"mentions:register"`: Register `@` mention data sources (`ctx.composer.registerMention`).
-  - `"providers:register"`: Register external AI Agents from the plugin's local Node `"backend"` `activate(host)` entrypoint via `await host.agents.register(spec)` -> `{ dispose(): void }` and `await host.agents.unregister(id)` (requires top-level `"backend"` and approved `trustLevel: "local-process"`). Models register in memory as `${spec.id}/${model.id}` under `provider.type = "agent"` (all external agent models manage their own context window by default), broadcast `ModelCatalogChanged` live to Desktop/Web/CLI model selectors, and clean up automatically on plugin disable, uninstall, or backend process exit. Cannot override built-in `'kimi'` or static `config.toml` providers.
+  - `"providers:register"`: Register external AI Agents from the plugin's local Node `"backend"` `activate(host)` entrypoint via dual-track APIs — `await host.agents.registerAcp(spec)` (managed standard ACP child process) or `await host.agents.register(spec)` (custom session controller) — plus `await host.agents.unregister(id)` (requires top-level `"backend"` and approved `trustLevel: "local-process"`). Models register in memory as `${spec.id}/${model.id}` under `provider.type = "agent"` (external agent models manage their own context window by default), broadcast `ModelCatalogChanged` live to Desktop/Web/CLI model selectors, and clean up automatically on plugin disable, uninstall, or backend process exit. Cannot override built-in `'kimi'` or static `config.toml` providers.
 
-    **Compact External Agent Node Host Contract (`backend/index.mjs` -> `activate(host)`)**:
+    **Track 1 — Standard ACP Agent in ~10 Lines (`host.agents.registerAcp`)**:
+    ```js
+    export async function activate(host) {
+      await host.agents.registerAcp({
+        id: 'acme-acp',
+        name: 'Acme ACP',
+        models: [{ id: 'pro', name: 'Acme Pro', maxContextSize: 200_000, capabilities: ['thinking', 'image_in'] }],
+        command: 'acme-agent',
+        args: ['acp']
+      });
+    }
+    ```
+    The host automatically handles JSON-RPC framing, `initialize`, `session/new` (with automatic `-32000` retry when `resolveAuthFallbackLaunch` is provided), `session/resume` / `session/load`, `session/set_model`, `session/cancel`, workspace-guarded `fs/read_text_file` & `fs/write_text_file`, managed `terminal/*` snapshots, and `session/request_permission` approval dialogs.
+
+    **Track 2 — Custom Protocol Session Controller (`host.agents.register` + Idempotent `tool` Snapshots + `persistence`)**:
+    ```js
+    export async function activate(host) {
+      await host.agents.register({
+        id: 'acme-custom',
+        name: 'Acme Custom',
+        models: [{ id: 'sonnet', name: 'Acme Sonnet', maxContextSize: 200_000 }],
+        openSession(session) {
+          let threadId = session.persistence;
+          return {
+            async send(turn) {
+              if (turn.resetSession) threadId = undefined;
+              session.emit({ type: 'tool', id: 'tc_1', name: 'Bash', title: 'Run tests', kind: 'execute', input: { command: 'pnpm test' }, status: 'in_progress' });
+              session.emit({ type: 'tool', id: 'tc_1', outputText: 'All tests passed', status: 'completed' });
+              session.emit({ type: 'text', text: 'Verification finished.' });
+              threadId ??= 'thread_01';
+              return { persistence: threadId, stopReason: 'end_turn' };
+            }
+          };
+        }
+      });
+    }
+    ```
+
+    **Compact External Agent Node Host Contract (`@moonshot-ai/agent-core-v2` / `uiContract.ts`)**:
     ```ts
     type Effort = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
     type Capability = 'thinking' | 'always_thinking' | 'image_in' | 'video_in';
     type PromptBlock = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string };
 
+    interface PluginAgentModelSpec {
+      id: string;
+      name?: string;
+      wireModel?: string;
+      maxContextSize?: number;
+      capabilities?: Capability[];
+      supportEfforts?: Effort[];
+      defaultEffort?: Effort;
+      effortWireModels?: Partial<Record<Effort, string>>;
+    }
+
+    interface AcpLaunchContext {
+      sessionId: string; agentId: string; cwd: string; workspaceRoot: string;
+      modelId: string; wireModel: string; effort: string; permissionMode: string; persistence?: string;
+    }
+
+    interface AcpLaunchSpec { command: string; args?: string[]; cwd?: string; env?: Record<string, string>; }
+
+    interface RegisterPluginAcpAgentSpec {
+      id: string; // /^[a-z0-9][a-z0-9._-]{0,63}$/
+      name: string;
+      models: PluginAgentModelSpec[];
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      resolveLaunch?: (ctx: AcpLaunchContext) => AcpLaunchSpec | Promise<AcpLaunchSpec>;
+      resolveAuthFallbackLaunch?: (ctx: AcpLaunchContext) => AcpLaunchSpec | undefined | Promise<AcpLaunchSpec | undefined>;
+      onOutputLine?: (info: { stream: 'stderr' | 'stdout'; line: string; emit: (ev: PluginAgentSessionEvent) => void }) => void;
+      onTurnEnd?: (info: { stopReason?: string; lastText: string }) => { failed: true; message: string } | void;
+    }
+
     interface PluginNodeHost {
-      getSettings(): Promise<Record<string, unknown>>; // decrypted plugin settings (incl. secret keys)
+      getSettings(): Promise<Record<string, unknown>>;
       onSettingsChange(cb: (nextSettings: Record<string, unknown>) => void): { dispose(): void };
-      setDiagnostics(items: Array<{ severity: 'info' | 'warn' | 'error'; message: string }>): Promise<void>; // pass [] to clear
+      setDiagnostics(items: Array<{ severity: 'info' | 'warn' | 'error'; message: string }>): Promise<void>;
       agents: {
         register(spec: RegisterPluginAgentSpec): Promise<{ dispose(): void }>;
+        registerAcp(spec: RegisterPluginAcpAgentSpec): Promise<{ dispose(): void }>;
         unregister(id: string): Promise<void>;
       };
     }
 
-    interface RegisterPluginAgentSpec {
-      id: string; // /^[a-z0-9][a-z0-9._-]{0,63}$/
-      name: string;
-      models: Array<{
-        id: string;
-        name?: string;
-        wireModel?: string;
-        maxContextSize?: number;
-        capabilities?: Capability[];
-        supportEfforts?: Effort[];
-        defaultEffort?: Effort;
-        effortWireModels?: Partial<Record<Effort, string>>;
-      }>;
-      openSession(session: PluginAgentSessionBridge): PluginAgentSessionController | Promise<PluginAgentSessionController>;
-    }
+    type PluginAgentSessionEvent =
+      | { type: 'reasoning' | 'thought_delta'; text: string }
+      | { type: 'text' | 'text_delta'; text: string }
+      | {
+          type: 'tool';
+          id: string;
+          name?: string;
+          title?: string;
+          kind?: string;
+          input?: unknown;
+          locations?: Array<{ path: string; line?: number }>;
+          diff?: { path: string; oldText?: string; newText: string };
+          outputText?: string;
+          status?: 'pending' | 'in_progress' | 'completed' | 'failed';
+          isError?: boolean;
+        }
+      | { type: 'retry'; attempt: number; maxAttempts: number; nextAttempt?: number; delayMs: number; error: { name?: string; message: string; statusCode?: number } }
+      | { type: 'todos'; items: Array<{ title: string; status: 'pending' | 'in_progress' | 'done' }> }
+      | { type: 'notification'; title: string; body: string; severity?: 'info' | 'warning' | 'error' }
+      | { type: 'context_usage'; usedTokens: number; maxTokens: number }
+      | { type: 'compaction'; status: 'in_progress' | 'completed' | 'failed' | 'cancelled' }
+      | { type: 'usage'; inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; cachedWriteTokens?: number };
 
     interface PluginAgentSessionBridge {
       readonly sessionId: string;
       readonly agentId: string;
-      readonly externalSessionId?: string; // restored from Kimi checkpoint on resume
-      emit(
-        event:
-          | { type: 'reasoning' | 'thought_delta'; text: string }
-          | { type: 'text' | 'text_delta'; text: string }
-          | { type: 'tool_start'; id: string; name?: string; title?: string; kind?: string; input?: unknown; locations?: Array<{ path: string; line?: number }> }
-          | { type: 'tool_update'; id: string; title?: string; status?: 'pending' | 'in_progress' | 'completed' | 'failed'; outputText?: string; diff?: { path: string; oldText?: string; newText: string } }
-          | { type: 'tool_end'; id: string; status?: 'completed' | 'failed'; outputText?: string; isError?: boolean }
-          | { type: 'retry'; attempt: number; maxAttempts: number; nextAttempt?: number; delayMs: number; error: { name?: string; message: string; statusCode?: number } }
-          | { type: 'todos'; items: Array<{ title: string; status: 'pending' | 'in_progress' | 'done' }> }
-          | { type: 'notification'; title: string; body: string; severity?: 'info' | 'warning' | 'error' }
-          | { type: 'context_usage'; usedTokens: number; maxTokens: number }
-          | { type: 'compaction'; status: 'in_progress' | 'completed' | 'failed' | 'cancelled' }
-          | { type: 'usage'; inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; cachedWriteTokens?: number }
-      ): void;
+      readonly persistence?: string;
+      emit(event: PluginAgentSessionEvent): void;
       requestApproval(req: { toolCallId?: string; toolName?: string; action?: string; description: string; command?: string; path?: string; cwd?: string }): Promise<{ approved: boolean; scope?: 'once' | 'session'; reason?: string }>;
       requestQuestion(req: { questions: Array<{ question: string; header?: string; multiSelect?: boolean; options: Array<{ label: string; description?: string }> }> }): Promise<{ answers: Record<string, string>; dismissed?: boolean }>;
     }
@@ -260,15 +324,23 @@ Kimi Code never executes plugin JavaScript directly inside the host `kap-server`
       send(turn: {
         turnId: number; modelId: string; wireModel: string; effort: string;
         cwd: string; workspaceRoot: string; permissionMode: string;
-        resetSession: boolean; priorContext: string; prompt: PromptBlock[]; signal: AbortSignal;
-      }): Promise<{ externalSessionId?: string; text?: string; stopReason?: string; sessionMissing?: boolean }>;
+        resetSession: boolean; priorContext: string; persistence?: string; prompt: PromptBlock[]; signal: AbortSignal;
+      }): Promise<{ persistence?: string; text?: string; stopReason?: string; sessionMissing?: boolean }>;
       steer?(input: { prompt: PromptBlock[] }): Promise<{ handled?: boolean } | void>;
-      compact?(instruction?: string): Promise<{ externalSessionId?: string; unsupported?: boolean } | void>;
+      compact?(instruction?: string): Promise<{ persistence?: string; unsupported?: boolean } | void>;
       cancel?(): Promise<void> | void;
       close?(): Promise<void> | void;
     }
+
+    interface RegisterPluginAgentSpec {
+      id: string;
+      name: string;
+      models: PluginAgentModelSpec[];
+      openSession(session: PluginAgentSessionBridge): PluginAgentSessionController | Promise<PluginAgentSessionController>;
+    }
     ```
     - Start a fresh external session when `turn.resetSession === true`, and ingest non-empty `turn.priorContext` as historical context without re-executing earlier tool calls. Return `{ sessionMissing: true }` only before emitting any events or side effects so Kimi Code can rebuild once from full history.
+    - Emitting `{ type: 'tool', id, ... }` multiple times with the same `id` merges fields and refreshes output/diffs idempotently; passing `status: 'completed' | 'failed'` or `isError: true` settles the tool call.
     - When `steer` is omitted or returns `{ handled: false }`, mid-turn user steers enter Kimi Code's normal prompt queue. When `compact` is omitted or returns `{ unsupported: true }`, manual `/compact` falls back automatically to a single-turn toolless summary.
   - `"plugins:manage"`: Query installed plugins, listen for changes, open details, reload, export sanitized `.zip` plugin packages, register custom marketplace tab views, or trigger guarded `.zip` / directory installation (`ctx.plugins`, `ctx.ui.registerMarketplacePage`).
 - **`marketplaces`** (optional, requires `"plugins:manage"`): Add team plugin sources as top-level tabs inside **Extensions** (alongside **Marketplace** and **Installed**). Each item is `{ "id", "title", "url", "page"? }`; `url` is an `http://` or `https://` JSON index without credentials:

@@ -70,6 +70,7 @@ export interface OpenPluginAgentSessionInput {
   readonly providerId: string;
   readonly sessionId: string;
   readonly agentId: string;
+  readonly persistence?: string;
   readonly externalSessionId?: string;
   readonly onEvent: (event: PluginAgentSessionEvent) => void;
   readonly onRequestApproval: (req: BackendApprovalRequest) => Promise<BackendApprovalResponse>;
@@ -380,6 +381,7 @@ export class PluginBackendService extends Service implements IPluginBackendServi
     handle.sessions.set(handleId, sessionEntry);
 
     let caps: Record<string, unknown>;
+    const initialPersistence = input.persistence ?? input.externalSessionId;
     try {
       const rawCaps = await this.rpc(
         handle,
@@ -389,7 +391,9 @@ export class PluginBackendService extends Service implements IPluginBackendServi
           providerId,
           sessionId: input.sessionId,
           agentId: input.agentId,
-          ...(input.externalSessionId !== undefined ? { externalSessionId: input.externalSessionId } : {}),
+          ...(initialPersistence !== undefined
+            ? { persistence: initialPersistence, externalSessionId: initialPersistence }
+            : {}),
         },
         `openSession(${providerId})`,
         30_000,

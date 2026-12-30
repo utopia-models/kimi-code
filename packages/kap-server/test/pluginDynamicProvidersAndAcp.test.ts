@@ -106,10 +106,11 @@ export async function activate(host) {
           event: 'openSession',
           sessionId: session.sessionId,
           agentId: session.agentId,
+          persistence: session.persistence ?? null,
           externalSessionId: session.externalSessionId ?? null,
         });
 
-        let activeExternalId = session.externalSessionId || ('ext_' + session.sessionId.slice(0, 8));
+        let activeExternalId = session.persistence || ('ext_' + session.sessionId.slice(0, 8));
         let releaseHold = null;
         let steeredTexts = [];
 
@@ -252,22 +253,23 @@ export async function activate(host) {
               });
 
               session.emit({
-                type: 'tool_start',
+                type: 'tool',
                 id: 'edit_hello_1',
                 name: 'Edit',
                 title: 'Edit hello.txt',
                 kind: 'edit',
                 input: { path: 'hello.txt' },
                 locations: [{ path: 'hello.txt', line: 1 }],
+                status: 'in_progress',
               });
               session.emit({
-                type: 'tool_update',
+                type: 'tool',
                 id: 'edit_hello_1',
                 status: 'in_progress',
                 diff: { path: 'hello.txt', oldText: 'old\\n', newText: 'new\\n' },
               });
               session.emit({
-                type: 'tool_end',
+                type: 'tool',
                 id: 'edit_hello_1',
                 status: 'completed',
                 outputText: 'Applied edit',
@@ -285,14 +287,14 @@ export async function activate(host) {
                 text: 'Approved=' + String(approval.approved) + ';Style=' + chosen,
               });
               return {
-                externalSessionId: activeExternalId,
+                persistence: activeExternalId,
                 stopReason: 'end_turn',
               };
             }
 
             session.emit({ type: 'context_usage', usedTokens: 4800, maxTokens: 200000 });
             return {
-              externalSessionId: activeExternalId,
+              persistence: activeExternalId,
               text: 'Agent reply for: ' + promptText,
               stopReason: 'end_turn',
             };
@@ -321,7 +323,7 @@ export async function activate(host) {
             session.emit({ type: 'compaction', status: 'completed' });
             session.emit({ type: 'context_usage', usedTokens: 900, maxTokens: 200000 });
             activeExternalId = 'ext_compacted_1';
-            return { externalSessionId: activeExternalId };
+            return { persistence: activeExternalId };
           },
 
           async cancel() {
@@ -919,6 +921,7 @@ describe('Plugin Node backend auto-activation (activate(host)) and external agen
     const openSessionsForMain = traces.filter(
       (t) => t['event'] === 'openSession' && t['sessionId'] === sessionId,
     );
+    expect(openSessionsForMain.at(-1)?.['persistence']).toBe('ext_compacted_1');
     expect(openSessionsForMain.at(-1)?.['externalSessionId']).toBe('ext_compacted_1');
 
     const isolatedCompactionOpens = traces.filter(
@@ -951,5 +954,323 @@ describe('Plugin Node backend auto-activation (activate(host)) and external agen
       await writeFile(configPath, originalConfig, 'utf8');
       await server.core.accessor.get(IConfigService).reload();
     }
+  });
+
+  it('hosts standard ACP agents via host.agents.registerAcp with -32000 fallback, guarded fs/terminal, onOutputLine, persistence resume, and onTurnEnd failure detection', async () => {
+    const acpTraceFile = path.join(fixturesDir, 'acp-cli-trace.jsonl');
+    await writeFile(path.join(workspaceDir, 'note.txt'), 'workspace-secret-note-77', 'utf8');
+
+    const mockAcpServerScript = `import { appendFileSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
+
+const tracePath = process.env.MOCK_ACP_TRACE_FILE;
+const isFallback = process.argv.includes('--auth-fallback');
+function trace(obj) {
+  if (tracePath) appendFileSync(tracePath, JSON.stringify({ isFallback, ...obj }) + '\\n', 'utf8');
+}
+
+process.stderr.write('Downloading ACP runtime assets...\\n');
+
+let clientSeq = 100;
+const pendingClient = new Map();
+function sendFrame(frame) {
+  process.stdout.write(JSON.stringify(frame) + '\\n');
+}
+function callClient(method, params) {
+  const id = ++clientSeq;
+  return new Promise((resolve, reject) => {
+    pendingClient.set(id, { resolve, reject });
+    sendFrame({ jsonrpc: '2.0', id, method, params });
+  });
+}
+
+async function onFrame(frame) {
+  if (frame.id !== undefined && frame.method === undefined) {
+    const entry = pendingClient.get(frame.id);
+    if (!entry) return;
+    pendingClient.delete(frame.id);
+    if (frame.error) entry.reject(frame.error);
+    else entry.resolve(frame.result);
+    return;
+  }
+  const { id, method, params } = frame;
+  trace({ method, params });
+  if (method === 'initialize') {
+    sendFrame({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { resume: {} } },
+        agentInfo: { name: 'mock-acp', version: '1.0.0' },
+      },
+    });
+    return;
+  }
+  if (method === 'session/new') {
+    if (!isFallback) {
+      sendFrame({ jsonrpc: '2.0', id, error: { code: -32000, message: 'OAuth login required' } });
+      return;
+    }
+    sendFrame({ jsonrpc: '2.0', id, result: { sessionId: 'acp_native_sess_42' } });
+    return;
+  }
+  if (method === 'session/resume') {
+    sendFrame({ jsonrpc: '2.0', id, result: { sessionId: params.sessionId } });
+    return;
+  }
+  if (method === 'session/set_model') {
+    sendFrame({ jsonrpc: '2.0', id, result: {} });
+    return;
+  }
+  if (method === 'session/prompt') {
+    const sid = params.sessionId;
+    const text = (params.prompt || []).map((b) => b.text || '').join('\\n');
+    if (text.includes('TRIGGER_DISGUISED_ERROR')) {
+      sendFrame({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '[Gateway Error]: model_unavailable' } },
+        },
+      });
+      sendFrame({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+    const readNote = await callClient('fs/read_text_file', { path: 'note.txt' });
+    let escapeBlocked = false;
+    try {
+      await callClient('fs/read_text_file', { path: '../outside.txt' });
+    } catch {
+      escapeBlocked = true;
+    }
+    await callClient('fs/write_text_file', { path: 'acp-out.txt', content: 'written-by-acp' });
+    const term = await callClient('terminal/create', { command: process.execPath, args: ['-e', 'process.stdout.write("term-ok-99")'] });
+    await callClient('terminal/wait_for_exit', { terminalId: term.terminalId });
+    const termOut = await callClient('terminal/output', { terminalId: term.terminalId });
+    await callClient('terminal/release', { terminalId: term.terminalId });
+
+    sendFrame({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'acp_tc_1',
+          title: 'Bash verify',
+          kind: 'execute',
+          rawInput: { command: 'node -e term-ok-99' },
+          status: 'in_progress',
+        },
+      },
+    });
+    sendFrame({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'acp_tc_1',
+          status: 'completed',
+          rawOutput: termOut.output,
+        },
+      },
+    });
+    sendFrame({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'usage_update', used: 2400, size: 200000 },
+      },
+    });
+    sendFrame({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: 'Note=' + readNote.content + ';Blocked=' + String(escapeBlocked) + ';Term=' + termOut.output,
+          },
+        },
+      },
+    });
+    sendFrame({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn', usage: { inputTokens: 80, outputTokens: 25 } } });
+  }
+}
+
+const dec = new StringDecoder('utf8');
+let buf = '';
+process.stdin.on('data', (c) => {
+  buf += typeof c === 'string' ? c : dec.write(c);
+  for (;;) {
+    const idx = buf.indexOf('\\n');
+    if (idx === -1) break;
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (line) void onFrame(JSON.parse(line));
+  }
+});
+`;
+
+    const mockAcpPath = path.join(fixturesDir, 'mock-acp-server.mjs');
+    await writeFile(mockAcpPath, mockAcpServerScript, 'utf8');
+
+    const acpPluginDir = await writePluginDir(
+      fixturesDir,
+      'acp-track-plugin',
+      {
+        id: 'acp-track-plugin',
+        name: 'ACP Track Plugin',
+        version: '1.0.0',
+        apiVersion: 1,
+        trustLevel: 'local-process',
+        main: './dist/index.js',
+        permissions: { scopes: ['providers:register'] },
+        backend: { entry: './server/index.mjs' },
+      },
+      'export async function activate() {}\n',
+      {
+        'server/index.mjs': `export async function activate(host) {
+          let notifiedPrep = false;
+          await host.agents.registerAcp({
+            id: 'mock-acp',
+            name: 'Mock ACP Agent',
+            models: [
+              {
+                id: 'pro',
+                name: 'ACP Pro',
+                maxContextSize: 200000,
+                defaultEffort: 'high',
+                effortWireModels: { high: 'acp-pro-high' },
+              },
+            ],
+            resolveLaunch(ctx) {
+              return {
+                command: ${JSON.stringify(process.execPath)},
+                args: [${JSON.stringify(mockAcpPath)}],
+                cwd: ctx.cwd,
+                env: { ...process.env, MOCK_ACP_TRACE_FILE: ${JSON.stringify(acpTraceFile)} },
+              };
+            },
+            resolveAuthFallbackLaunch(ctx) {
+              return {
+                command: ${JSON.stringify(process.execPath)},
+                args: [${JSON.stringify(mockAcpPath)}, '--auth-fallback'],
+                cwd: ctx.cwd,
+                env: { ...process.env, MOCK_ACP_TRACE_FILE: ${JSON.stringify(acpTraceFile)} },
+              };
+            },
+            onOutputLine({ line, emit }) {
+              if (!notifiedPrep && /Downloading ACP runtime/i.test(line)) {
+                notifiedPrep = true;
+                emit({ type: 'notification', title: 'ACP Runtime Prep', body: line, severity: 'info' });
+              }
+            },
+            onTurnEnd({ lastText }) {
+              if (/^\\[Gateway Error\\]:/i.test(lastText.trim())) {
+                return { failed: true, message: lastText.trim() };
+              }
+            },
+          });
+        }\n`,
+      },
+    );
+
+    const installRes = await apiJson('POST', '/api/v1/plugins', {
+      source: acpPluginDir,
+      grant_permissions: true,
+      trust_local_process: true,
+    });
+    expect(installRes.code).toBe(0);
+
+    await until(
+      'registerAcp registers mock-acp/pro',
+      async () => {
+        const list = await apiJson<{ items: Array<{ model: string }> }>('GET', '/api/v1/models');
+        return list.data.items.some((m) => m.model === 'mock-acp/pro');
+      },
+      { timeoutMs: 10_000 },
+    );
+
+    const acpSessionRes = await apiJson<{ id: string }>('POST', '/api/v1/sessions', {
+      workspace_root: workspaceDir,
+      agent_config: { model: 'mock-acp/pro', permission_mode: 'auto' },
+    });
+    expect(acpSessionRes.code).toBe(0);
+    const acpSessionId = acpSessionRes.data.id;
+
+    await apiJson('POST', `/api/v1/sessions/${acpSessionId}/prompts`, {
+      prompt_id: 'acp-turn-1',
+      content: [{ type: 'text', text: 'Run ACP diagnostics' }],
+    });
+    await waitSessionIdle(acpSessionId);
+
+    expect(await readFile(path.join(workspaceDir, 'acp-out.txt'), 'utf8')).toBe('written-by-acp');
+
+    const turns1 = await apiJson<{
+      turns: Array<{ outcome?: string; items: Array<Record<string, unknown>> }>;
+    }>('GET', `/api/v1/sessions/${acpSessionId}/agents/main/turns?page_size=10`);
+    const firstTurn = turns1.data.turns.at(-1)!;
+    expect(firstTurn.outcome).toBe('completed');
+    expect(firstTurn.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'notification', title: 'ACP Runtime Prep' }),
+        expect.objectContaining({ type: 'tool_call', outcome: 'completed' }),
+        expect.objectContaining({
+          type: 'assistant_message',
+          text: 'Note=workspace-secret-note-77;Blocked=true;Term=term-ok-99',
+        }),
+      ]),
+    );
+
+    await server.close();
+    server = await bootServer();
+    await until(
+      'restarted KAP server re-registers mock-acp/pro',
+      async () => {
+        const list = await apiJson<{ items: Array<{ model: string }> }>('GET', '/api/v1/models');
+        return list.data.items.some((m) => m.model === 'mock-acp/pro');
+      },
+      { timeoutMs: 10_000 },
+    );
+
+    await apiJson('POST', `/api/v1/sessions/${acpSessionId}/prompts`, {
+      prompt_id: 'acp-turn-2-resume',
+      content: [{ type: 'text', text: 'Resume ACP after restart' }],
+    });
+    await waitSessionIdle(acpSessionId);
+
+    const acpTraces = (await readFile(acpTraceFile, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(acpTraces.some((t) => t['method'] === 'session/new' && t['isFallback'] === false)).toBe(true);
+    expect(acpTraces.some((t) => t['method'] === 'session/new' && t['isFallback'] === true)).toBe(true);
+    expect(
+      acpTraces.some(
+        (t) =>
+          t['method'] === 'session/resume' &&
+          (t['params'] as { sessionId?: string })?.sessionId === 'acp_native_sess_42',
+      ),
+    ).toBe(true);
+
+    await apiJson('POST', `/api/v1/sessions/${acpSessionId}/prompts`, {
+      prompt_id: 'acp-turn-3-disguised-err',
+      content: [{ type: 'text', text: 'TRIGGER_DISGUISED_ERROR now' }],
+    });
+    await waitSessionIdle(acpSessionId);
+
+    const turns3 = await apiJson<{
+      turns: Array<{ outcome?: string; error?: { message?: string } }>;
+    }>('GET', `/api/v1/sessions/${acpSessionId}/agents/main/turns?page_size=10`);
+    expect(turns3.data.turns.at(-1)?.outcome).toBe('failed');
+    expect(turns3.data.turns.at(-1)?.error?.message).toContain('[Gateway Error]: model_unavailable');
   });
 });

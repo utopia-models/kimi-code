@@ -61,8 +61,8 @@ import type {
 import type { Model } from '#/features/providerCatalog/catalog/model/catalog';
 import { resolveModelWireNameForEffort } from '#/features/providerCatalog/catalog/providerCatalogService';
 import { renderNotificationXml } from '#/features/task/agent/notificationXml';
-import { IAgentTodoService } from '#/features/todo/todoService';
 import type { TodoItem } from '#/features/todo/todoItem';
+import { IAgentTodoService } from '#/features/todo/todoService';
 import { AgentStatusUpdated } from '#/features/usage/agent/usageEvents';
 import { interactions } from '#/human/interaction/facade';
 import {
@@ -78,24 +78,22 @@ import { ISessionWorkspaceContext } from '#/session/workspaceContext/workspaceCo
 import { IEventDispatcher } from '#/state/eventDispatcher';
 import type { ToolInputDisplay } from '#/tool/toolInputDisplay';
 
-import { fitHandoff, readSummary } from './externalHandoff';
 import {
   applyStreamEventToRunQueue,
   buildExternalToolDisplay,
   computeExternalSessionSyncPlan,
   createExternalRunQueue,
   filterSyncableMessages,
+  fingerprintMessage,
   formatMessagesAsPriorContext,
   isInjectedUserMessage,
-  prefixIntact,
   pushExternalRunItem,
   sanitizeExternalToolName,
   settleAllExternalTools,
-  syncBoundary,
   waitForSignalOrWake,
   wakeAllWaiters,
   type ExternalHarnessRunQueue,
-  type ExternalSyncBoundary,
+  type ExternalPersistenceRecord,
   type ExternalToolState,
 } from './externalHarnessProjector';
 
@@ -103,6 +101,7 @@ type LlmGenerateControl = Parameters<FullLoopLlmRequester['generate']>[1];
 
 const EXTERNAL_CANCEL_GRACE_MS = 3_000;
 const ACP_EXTERNAL_CALL_MARKER = '__acpExternal';
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
 
 export interface IAcpTurnRunnerService {
   readonly _serviceBrand: undefined;
@@ -124,38 +123,59 @@ export const IAcpTurnRunnerService: ServiceIdentifier<IAcpTurnRunnerService> =
 
 interface ActiveExternalTurnRun extends ExternalHarnessRunQueue {
   readonly operation: 'turn' | 'compact';
-  readonly controllerHandle: IPluginAgentSessionHandle;
+  controllerHandle: IPluginAgentSessionHandle;
   readonly steeredPromptIds: Set<string>;
+  readonly baseCount: number;
+  readonly baseLastHash?: string;
   pendingSteerCount: number;
   started: boolean;
   emittedText: boolean;
   compactionStatus?: string;
   unsupported?: boolean;
-  externalSessionId?: string;
+  persistence?: string;
   usageReported?: boolean;
   cancelPromise?: Promise<void>;
 }
 
-interface ExternalCheckpoint {
-  readonly externalSessionId?: string;
-  readonly submitted?: ExternalSyncBoundary;
-  readonly syncState: ExternalSyncBoundary;
-  readonly usage?: NativeContext['usage'];
+interface StoredExternalPersistence {
+  readonly persistence?: string;
+  readonly syncedCount: number;
+  readonly lastHash?: string;
+  readonly cwd?: string;
 }
 
 interface ManagedExternalProviderSession {
   readonly providerId: string;
   controllerHandle?: IPluginAgentSessionHandle;
-  externalSessionId?: string;
   boundWorkDir?: string;
-  syncState: ExternalSyncBoundary;
+  persistenceKey?: string;
+  persistenceLoaded?: boolean;
+  persistenceState: ExternalPersistenceRecord;
   activeRun?: ActiveExternalTurnRun;
-  needsHistoryResync?: boolean;
-  checkpointKey?: string;
-  submitted?: ExternalSyncBoundary;
   usage?: NativeContext['usage'];
   compactingSince?: number;
   lastAutoCompaction?: symbol;
+}
+
+function extractResultPersistence(res: unknown): string | undefined {
+  if (!isPlainRecord(res)) return undefined;
+  if (typeof res['persistence'] === 'string' && res['persistence'].trim()) {
+    return res['persistence'].trim();
+  }
+  if (typeof res['externalSessionId'] === 'string' && res['externalSessionId'].trim()) {
+    return res['externalSessionId'].trim();
+  }
+  return undefined;
+}
+
+function computePriorContextBudget(
+  spec: { readonly maxInputSize?: number; readonly maxContextSize?: number },
+  promptMessages: readonly Message[],
+): number {
+  const windowTokens = spec.maxInputSize ?? spec.maxContextSize ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+  const promptTokens = estimateMessagesTokens(promptMessages);
+  const minFloor = Math.min(4_000, Math.max(256, Math.floor(windowTokens * 0.4)));
+  return Math.max(minFloor, Math.floor(windowTokens * 0.6) - promptTokens);
 }
 
 function toErrorInstance(err: unknown): Error {
@@ -172,7 +192,10 @@ function isSteerAbortReason(reason: unknown): boolean {
   return isPlainRecord(reason) && reason['reason'] === 'steered';
 }
 
-function abortedOutcome(signal?: AbortSignal, message: ReturnType<typeof createAssistantMessage> | null = null): LlmOutcome {
+function abortedOutcome(
+  signal?: AbortSignal,
+  message: ReturnType<typeof createAssistantMessage> | null = null,
+): LlmOutcome {
   return {
     type: 'aborted',
     message,
@@ -267,26 +290,30 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
         }
       }),
     );
-    const markHistoryResync = (): void => {
+    const resetAllExternalPersistence = (): void => {
       for (const slot of this.sessions.values()) {
         if (slot.activeRun) void this.cancelActiveRun(slot, slot.activeRun);
-        slot.needsHistoryResync = true;
-        slot.submitted = undefined;
         slot.usage = undefined;
         slot.compactingSince = undefined;
-        slot.syncState = { ...slot.syncState, forceReset: true };
+        slot.persistenceLoaded = true;
+        slot.persistenceState = { syncedCount: 0, forceReset: true };
+        if (slot.persistenceKey) {
+          void this.checkpoints
+            .delete(this.sessionContext.scope('external'), slot.persistenceKey)
+            .catch(() => undefined);
+        }
       }
     };
     this._register(
       this.eventBus.subscribe('context.undone', (event) => {
         if ((event as unknown as { readonly agentId?: string }).agentId === this.scopeContext.agentId) {
-          markHistoryResync();
+          resetAllExternalPersistence();
         }
       }),
     );
     this._register(
       this.eventBus.subscribe(ContextApplyCompaction, (event) => {
-        if (event.agentId === this.scopeContext.agentId) markHistoryResync();
+        if (event.agentId === this.scopeContext.agentId) resetAllExternalPersistence();
       }),
     );
     const attach = (svc: IPluginRuntimeProviderService): void => {
@@ -336,10 +363,7 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
     );
   }
 
-  async steerActiveTurn(
-    messages: readonly UserMessage[],
-    onHandled?: () => void,
-  ): Promise<boolean> {
+  async steerActiveTurn(messages: readonly UserMessage[], onHandled?: () => void): Promise<boolean> {
     const active = this.findRunningSession();
     const handle = active?.managed.controllerHandle;
     if (!active || !handle?.hasSteer || handle.isClosed) return false;
@@ -471,16 +495,20 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
     };
   }
 
-  private isSameRunContinuation(
-    messages: readonly Message[],
-    syncState: ExternalSyncBoundary,
-    run: ActiveExternalTurnRun,
-  ): boolean {
-    if (!prefixIntact(messages, syncState)) return false;
+  private isSameRunContinuation(messages: readonly Message[], run: ActiveExternalTurnRun): boolean {
+    const syncable = filterSyncableMessages(messages);
+    if (syncable.length < run.baseCount) return false;
+    if (
+      run.baseCount > 0 &&
+      run.baseLastHash !== undefined &&
+      fingerprintMessage(syncable[run.baseCount - 1]!) !== run.baseLastHash
+    ) {
+      return false;
+    }
     for (const id of this.pendingPromptIds) {
       if (!run.steeredPromptIds.has(id)) return false;
     }
-    const tail = filterSyncableMessages(messages).slice(syncState.count);
+    const tail = syncable.slice(run.baseCount);
     return tail.every((msg) => {
       if (isInjectedUserMessage(msg)) return true;
       if (msg.role === 'assistant' || msg.role === 'tool') return true;
@@ -529,68 +557,48 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
         !run.cancelSent &&
         (run.turnId === turnId || run.steeredPromptIds.size > 0) &&
         run.operation === 'turn' &&
-        !managed.needsHistoryResync &&
+        managed.persistenceState.forceReset !== true &&
         managed.boundWorkDir === workDir &&
-        this.isSameRunContinuation(messages, managed.syncState, run)
+        this.isSameRunContinuation(messages, run)
       ) {
         run.turnId = turnId;
-        managed.syncState = { ...syncBoundary(messages), forceReset: true };
       } else {
         if (run) await this.cancelActiveRun(managed, run);
-        await this.restoreBoundary(managed, model, workDir);
+        await this.ensurePersistenceLoaded(managed, model);
         signal?.throwIfAborted();
         const effort = request.model.thinking?.effort ?? 'off';
-        if (
-          managed.submitted &&
-          prefixIntact(messages, managed.submitted) &&
-          syncableMessages.slice(managed.submitted.count).every(isInjectedUserMessage)
-        ) {
-          throw new Error(
-            'This external prompt was already submitted. Check the previous turn before sending a new message.',
-          );
-        }
-        const boundary = managed.syncState;
-        const limit = request.model.spec.maxInputSize ?? request.model.spec.maxContextSize;
-        const shrinking = Boolean(limit && boundary.inputLimit && limit < boundary.inputLimit);
-        const tooLarge =
-          shrinking &&
-          (managed.usage?.usedTokens ?? estimateMessagesTokens(syncableMessages.slice(0, boundary.count))) +
-            estimateMessagesTokens(syncableMessages.slice(boundary.count)) >
-            limit!;
-        const plan = computeExternalSessionSyncPlan(
+        const windowLimit =
+          request.model.spec.maxInputSize ?? request.model.spec.maxContextSize ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+        const effectivePersistenceState: ExternalPersistenceRecord =
+          estimateMessagesTokens(syncableMessages) > windowLimit
+            ? { ...managed.persistenceState, forceReset: true }
+            : managed.persistenceState;
+        const preliminaryPlan = computeExternalSessionSyncPlan(
           messages,
-          tooLarge ? { count: 0, forceReset: true } : boundary,
+          effectivePersistenceState,
           true,
           this.pendingPromptIds,
+          { currentCwd: workDir },
         );
+        const maxBudgetTokens = computePriorContextBudget(
+          request.model.spec,
+          preliminaryPlan.promptMessages,
+        );
+        const plan = preliminaryPlan.resetSession
+          ? computeExternalSessionSyncPlan(messages, effectivePersistenceState, true, this.pendingPromptIds, {
+              currentCwd: workDir,
+              maxBudgetTokens,
+            })
+          : preliminaryPlan;
+
         const handle = await this.ensureSessionController(managed, model, workDir, plan.resetSession, signal);
         const prompt = await this.buildPromptBlocksFromMessages(plan.promptMessages);
-        const prepare = (text: string, usage?: NativeContext['usage']) =>
-          this.prepareHandoff(
-            { ...model, spec: request.model.spec },
-            text,
-            plan.promptMessages,
-            targetModelId,
-            effort,
-            signal,
-            usage,
-          );
-        const priorContext = await prepare(plan.priorContextText, plan.resetSession ? undefined : managed.usage);
-        managed.submitted = syncBoundary(messages);
-        if (managed.checkpointKey) {
-          await this.checkpoints.set<ExternalCheckpoint>(
-            this.sessionContext.scope('external'),
-            managed.checkpointKey,
-            {
-              submitted: managed.submitted,
-              syncState: { count: 0, forceReset: true },
-            },
-          );
-        }
         signal?.throwIfAborted();
         managed.boundWorkDir = workDir;
-        managed.needsHistoryResync = false;
-        managed.syncState = { ...managed.submitted, forceReset: true };
+        const baseCount = syncableMessages.length;
+        const baseLastHash =
+          baseCount > 0 ? fingerprintMessage(syncableMessages[baseCount - 1]!) : undefined;
+
         run = this.startAgentTurnRun(
           managed,
           handle,
@@ -600,11 +608,17 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
           effort,
           workDir,
           plan.resetSession,
-          priorContext,
+          plan.priorContextText,
           prompt,
+          baseCount,
+          baseLastHash,
           () => {
-            const history = syncableMessages.filter((message) => !isInjectedUserMessage(message));
-            return prepare(formatMessagesAsPriorContext(history.slice(0, -plan.promptMessages.length), true));
+            const historyEnd = Math.max(0, syncableMessages.length - plan.promptMessages.length);
+            return formatMessagesAsPriorContext(
+              syncableMessages.slice(0, historyEnd),
+              true,
+              maxBudgetTokens,
+            );
           },
         );
         this.pendingPromptIds.clear();
@@ -695,9 +709,6 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
                     model: { provider: model.providerName, model: targetModelId },
                   })
                 : null;
-            if (partial !== null) {
-              managed.syncState = { ...syncBoundary([...messages, partial]), forceReset: true };
-            }
             return abortedOutcome(signal, partial);
           }
           cancelPromise ??= this.cancelActiveRun(managed, activeRun);
@@ -789,7 +800,6 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
             finish,
             model: { provider: model.providerName, model: targetModelId },
           });
-          managed.syncState = { ...syncBoundary([...messages, message]), forceReset: true };
           return { type: 'done', message, usage: emptyUsage(), finish };
         }
         this.finishContext(managed, activeRun);
@@ -817,12 +827,7 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
             model: { provider: model.providerName, model: targetModelId },
           });
           try {
-            await this.commitBoundary(
-              managed,
-              [...messages, message],
-              activeRun.externalSessionId,
-              request.model.spec.maxInputSize ?? request.model.spec.maxContextSize,
-            );
+            await this.commitPersistence(managed, [...messages, message], workDir, activeRun.persistence);
           } catch (error) {
             return toStepFailure(error);
           }
@@ -903,7 +908,7 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
       ...(signal !== undefined ? { signal } : {}),
       onEvent: (ev) => {
         if (ev.type === 'text' || ev.type === 'text_delta') summaryText += ev.text;
-        else if (ev.type === 'tool_start') toolAttempted = true;
+        else if (ev.type === 'tool' || ev.type === 'tool_start') toolAttempted = true;
         else if (ev.type === 'usage') {
           usage = {
             inputOther: ev.inputTokens ?? usage.inputOther,
@@ -960,98 +965,83 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
     return { text: summaryText, usage };
   }
 
-  private async prepareHandoff(
-    model: Model,
-    text: string,
-    prompt: readonly Message[],
-    wireModel: string,
-    effort: string,
-    signal?: AbortSignal,
-    usage?: NativeContext['usage'],
-  ): Promise<string> {
-    const configured = model.spec.maxInputSize ?? model.spec.maxContextSize;
-    const limit = usage ? Math.min(configured ?? usage.maxTokens, usage.maxTokens) : configured;
-    if (!limit || !text) return text;
-    return fitHandoff(
-      text,
-      limit,
-      estimateMessagesTokens(prompt),
-      async (input) => {
-        signal?.throwIfAborted();
-        const result = await this.summarize(model, wireModel, effort, this.currentWorkDir(), input, signal);
-        return readSummary(result.text);
-      },
-      usage?.usedTokens,
-    );
-  }
-
   private get checkpoints(): IAtomicDocumentStore {
     return this.instantiation.invokeFunction((accessor) => accessor.get(IAtomicDocumentStore));
   }
 
-  private async restoreBoundary(
-    slot: ManagedExternalProviderSession,
-    model: Model,
-    cwd: string,
-  ): Promise<void> {
-    const key =
+  private computePersistenceKey(model: Model): string {
+    return (
       createHash('sha256')
         .update(
           canonicalTelemetryArgs([
             this.sessionContext.sessionId,
-            this.sessionContext.workspaceId,
             this.scopeContext.agentId,
-            cwd,
             model.providerName,
             model.ownerPluginId,
           ]),
         )
-        .digest('hex') + '.json';
-    if (slot.checkpointKey === key && slot.boundWorkDir === cwd) return;
-    if (slot.boundWorkDir !== undefined && slot.boundWorkDir !== cwd && slot.controllerHandle !== undefined) {
-      const oldHandle = slot.controllerHandle;
-      slot.controllerHandle = undefined;
-      await oldHandle.close().catch(() => undefined);
-    }
-    const saved = !slot.needsHistoryResync
-      ? await this.checkpoints.get<ExternalCheckpoint>(this.sessionContext.scope('external'), key)
-      : undefined;
-    slot.checkpointKey = key;
-    const valid =
-      typeof saved?.externalSessionId === 'string' &&
-      saved.externalSessionId.trim().length > 0 &&
-      Number.isSafeInteger(saved.syncState?.count) &&
-      saved.syncState.count > 0 &&
-      typeof saved.syncState.digest === 'string';
-    slot.syncState = valid ? saved.syncState : { count: 0, forceReset: true };
-    slot.submitted = saved?.submitted;
-    slot.externalSessionId = valid ? saved.externalSessionId : undefined;
-    slot.usage = valid ? saved.usage : undefined;
-    slot.boundWorkDir = cwd;
+        .digest('hex') + '.json'
+    );
   }
 
-  private async commitBoundary(
+  private async ensurePersistenceLoaded(
+    slot: ManagedExternalProviderSession,
+    model: Model,
+  ): Promise<void> {
+    const key = this.computePersistenceKey(model);
+    if (slot.persistenceLoaded && slot.persistenceKey === key) return;
+    slot.persistenceKey = key;
+    slot.persistenceLoaded = true;
+    const saved = await this.checkpoints.get<StoredExternalPersistence>(
+      this.sessionContext.scope('external'),
+      key,
+    );
+    const valid =
+      typeof saved?.persistence === 'string' &&
+      saved.persistence.trim().length > 0 &&
+      Number.isSafeInteger(saved.syncedCount) &&
+      saved.syncedCount > 0 &&
+      typeof saved.lastHash === 'string' &&
+      saved.lastHash.length > 0;
+    slot.persistenceState = valid
+      ? {
+          persistence: saved.persistence!.trim(),
+          syncedCount: saved.syncedCount,
+          lastHash: saved.lastHash!,
+          ...(typeof saved.cwd === 'string' && saved.cwd ? { cwd: saved.cwd } : {}),
+        }
+      : { syncedCount: 0 };
+  }
+
+  private async commitPersistence(
     slot: ManagedExternalProviderSession,
     messages: readonly Message[],
-    id?: string,
-    inputLimit = slot.syncState.inputLimit,
+    cwd: string,
+    nextPersistence?: string,
   ): Promise<void> {
-    const syncState = { ...syncBoundary(messages), inputLimit };
-    if (slot.needsHistoryResync) return;
-    if (id) slot.externalSessionId = id;
-    if (slot.checkpointKey && slot.externalSessionId) {
-      await this.checkpoints.set<ExternalCheckpoint>(
+    if (slot.persistenceState.forceReset === true) return;
+    const syncable = filterSyncableMessages(messages);
+    const persistence = nextPersistence ?? slot.persistenceState.persistence;
+    const lastHash = syncable.length > 0 ? fingerprintMessage(syncable[syncable.length - 1]!) : undefined;
+    const nextState: ExternalPersistenceRecord = {
+      ...(persistence ? { persistence } : {}),
+      syncedCount: syncable.length,
+      ...(lastHash ? { lastHash } : {}),
+      cwd,
+    };
+    slot.persistenceState = nextState;
+    if (slot.persistenceKey && persistence && lastHash) {
+      await this.checkpoints.set<StoredExternalPersistence>(
         this.sessionContext.scope('external'),
-        slot.checkpointKey,
+        slot.persistenceKey,
         {
-          syncState,
-          submitted: slot.submitted,
-          externalSessionId: slot.externalSessionId,
-          usage: slot.usage,
+          persistence,
+          syncedCount: syncable.length,
+          lastHash,
+          cwd,
         },
       );
     }
-    slot.syncState = syncState;
   }
 
   private updateContext(
@@ -1059,7 +1049,7 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
     run: ActiveExternalTurnRun,
     event: ExternalContextEvent,
   ): void {
-    if (run.cancelSent || run.promptFinished || slot.needsHistoryResync) return;
+    if (run.cancelSent || run.promptFinished || slot.persistenceState.forceReset === true) return;
     if (event.type === 'context_usage') {
       const { usedTokens, maxTokens } = event;
       if (
@@ -1120,15 +1110,23 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
     instruction?: string,
   ): Promise<boolean> {
     const cwd = this.currentWorkDir();
-    await this.restoreBoundary(slot, model, cwd);
+    await this.ensurePersistenceLoaded(slot, model);
     if (slot.activeRun) throw new Error('The external session is still running.');
     const syncable = filterSyncableMessages(messages);
-    const { syncState } = slot;
-    const reset = !!syncState.forceReset || !syncState.count || !prefixIntact(messages, syncState);
-    const prior = reset ? syncable : syncable.slice(syncState.count);
-    if (reset || prior.some((message) => !isInjectedUserMessage(message))) {
-      return false;
-    }
+    const { persistenceState } = slot;
+    const syncedMatch =
+      persistenceState.forceReset !== true &&
+      typeof persistenceState.persistence === 'string' &&
+      persistenceState.persistence.trim().length > 0 &&
+      (persistenceState.cwd === undefined || persistenceState.cwd === cwd) &&
+      persistenceState.syncedCount > 0 &&
+      syncable.length >= persistenceState.syncedCount &&
+      typeof persistenceState.lastHash === 'string' &&
+      fingerprintMessage(syncable[persistenceState.syncedCount - 1]!) === persistenceState.lastHash &&
+      syncable.slice(persistenceState.syncedCount).every(isInjectedUserMessage);
+
+    if (!syncedMatch) return false;
+
     const handle = await this.ensureSessionController(slot, model, cwd, false, signal);
     if (!handle.hasCompact) return false;
 
@@ -1138,6 +1136,7 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
       operation: 'compact',
       controllerHandle: handle,
       steeredPromptIds: new Set(),
+      baseCount: syncable.length,
       pendingSteerCount: 0,
       started: false,
       emittedText: false,
@@ -1150,12 +1149,11 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
       if (err !== undefined) {
         pushExternalRunItem(run, { kind: 'prompt_error', error: toErrorInstance(err) });
       } else {
-        if (isPlainRecord(res)) {
-          if (res['unsupported'] === true || res['sessionMissing'] === true) run.unsupported = true;
-          if (typeof res['externalSessionId'] === 'string' && res['externalSessionId'].trim()) {
-            run.externalSessionId = res['externalSessionId'].trim();
-          }
+        if (isPlainRecord(res) && (res['unsupported'] === true || res['sessionMissing'] === true)) {
+          run.unsupported = true;
         }
+        const nextId = extractResultPersistence(res);
+        if (nextId) run.persistence = nextId;
         pushExternalRunItem(run, {
           kind: 'prompt_done',
           ...(isPlainRecord(res) && typeof res['stopReason'] === 'string'
@@ -1189,7 +1187,7 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
         throw new Error('The external agent did not confirm successful compaction.');
       }
       this.finishContext(slot, run);
-      await this.commitBoundary(slot, messages, run.externalSessionId);
+      await this.commitPersistence(slot, messages, cwd, run.persistence);
       return true;
     } catch (error) {
       if (signal.aborted) await this.cancelActiveRun(slot, run);
@@ -1204,7 +1202,7 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
   private getOrCreateSessionSlot(providerId: string): ManagedExternalProviderSession {
     let managed = this.sessions.get(providerId);
     if (managed === undefined) {
-      managed = { providerId, syncState: { count: 0 } };
+      managed = { providerId, persistenceState: { syncedCount: 0 } };
       this.sessions.set(providerId, managed);
     }
     return managed;
@@ -1223,7 +1221,6 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
     if (slot.boundWorkDir !== undefined && slot.boundWorkDir !== workDir && slot.controllerHandle !== undefined) {
       const old = slot.controllerHandle;
       slot.controllerHandle = undefined;
-      slot.externalSessionId = undefined;
       await old.close().catch(() => undefined);
     }
     if (slot.controllerHandle !== undefined && !slot.controllerHandle.isClosed) {
@@ -1232,12 +1229,13 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
     const backendSvc =
       this.pluginBackendRef?.current ??
       this.instantiation.invokeFunction((acc) => acc.get(IPluginBackendService));
+    const initialPersistence = !resetSession ? slot.persistenceState.persistence : undefined;
     const handle = await backendSvc.openAgentSession({
       pluginId: model.ownerPluginId,
       providerId: model.providerName,
       sessionId: this.sessionContext.sessionId,
       agentId: this.scopeContext.agentId,
-      ...(!resetSession && slot.externalSessionId ? { externalSessionId: slot.externalSessionId } : {}),
+      ...(initialPersistence ? { persistence: initialPersistence, externalSessionId: initialPersistence } : {}),
       ...(signal !== undefined ? { signal } : {}),
       onEvent: (ev) => this.handleSessionEvent(slot, ev),
       onRequestApproval: (req) => {
@@ -1344,7 +1342,9 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
     resetSession: boolean,
     priorContext: string,
     prompt: readonly PluginAgentPromptBlock[],
-    rebuild: () => Promise<string>,
+    baseCount: number,
+    baseLastHash: string | undefined,
+    rebuildPriorContext: () => string,
   ): ActiveExternalTurnRun {
     const baseQueue = createExternalRunQueue(turnId);
     const run: ActiveExternalTurnRun = {
@@ -1352,6 +1352,8 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
       operation: 'turn',
       controllerHandle: handle,
       steeredPromptIds: new Set(),
+      baseCount,
+      ...(baseLastHash !== undefined ? { baseLastHash } : {}),
       pendingSteerCount: 0,
       started: false,
       emittedText: false,
@@ -1377,8 +1379,13 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
       });
     };
 
-    const sendTurn = (reset: boolean, prior: string) =>
-      handle.send(
+    const sendTurn = (
+      targetHandle: IPluginAgentSessionHandle,
+      reset: boolean,
+      prior: string,
+      persistence?: string,
+    ) =>
+      targetHandle.send(
         {
           turnId,
           modelId: model.rawModelId ?? model.id,
@@ -1389,37 +1396,39 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
           permissionMode: this.permissionMode.mode,
           resetSession: reset,
           priorContext: prior,
+          ...(!reset && persistence ? { persistence } : {}),
           prompt: [...prompt],
         },
         run.turnAbortController.signal,
       );
 
     const execute = async () => {
-      if (resetSession) managed.externalSessionId = undefined;
-      let result = await sendTurn(resetSession, priorContext);
+      const prevPersistence = !resetSession ? managed.persistenceState.persistence : undefined;
+      if (resetSession) {
+        managed.persistenceState = { syncedCount: 0 };
+      }
+      let result = await sendTurn(run.controllerHandle, resetSession, priorContext, prevPersistence);
       if (!isPlainRecord(result)) return result;
       if (result['sessionMissing'] === true) {
         if (
           resetSession ||
           run.started ||
-          !managed.externalSessionId ||
+          !prevPersistence ||
           result['text'] ||
           result['stopReason']
         ) {
           throw new Error('Cannot safely resend an external prompt after execution may have started.');
         }
-        managed.externalSessionId = undefined;
-        managed.syncState = { count: 0, forceReset: true };
+        managed.persistenceState = { syncedCount: 0 };
         run.turnAbortController.signal.throwIfAborted();
-        const rebuiltPrior = await rebuild();
-        run.turnAbortController.signal.throwIfAborted();
-        result = await sendTurn(true, rebuiltPrior);
+        const rebuiltPrior = rebuildPriorContext();
+        result = await sendTurn(run.controllerHandle, true, rebuiltPrior, undefined);
         if (!isPlainRecord(result) || result['sessionMissing'] === true) {
           throw new Error('Could not rebuild the external session.');
         }
       }
-      const id = result['externalSessionId'];
-      if (typeof id === 'string' && id.trim()) run.externalSessionId = id.trim();
+      const nextId = extractResultPersistence(result);
+      if (nextId) run.persistence = nextId;
       return result;
     };
 
@@ -1432,11 +1441,18 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
 
   private publishRunningToolOutput(state: ExternalToolState): void {
     const handle = this.handlerForCall(state.loopToolCallId);
-    if (!handle || !state.outputText) return;
+    if (!handle) return;
     const previous = state.publishedOutput ?? '';
-    if (!state.outputText.startsWith(previous) || state.outputText === previous) return;
-    state.publishedOutput = state.outputText;
-    this.eventBus.publish(
+    const hasNewOutput = state.outputText.length > 0 && state.outputText !== previous;
+    if (!hasNewOutput && state.diff === undefined) return;
+    let outputChunk: { readonly offset: number; readonly text: string } | undefined;
+    if (hasNewOutput) {
+      outputChunk = state.outputText.startsWith(previous)
+        ? { offset: Buffer.byteLength(previous), text: state.outputText.slice(previous.length) }
+        : { offset: 0, text: state.outputText };
+      state.publishedOutput = state.outputText;
+    }
+    void this.dispatcher.dispatch(
       new ToolUpdated({
         agentId: this.scopeContext.agentId,
         origin: 'loop',
@@ -1445,8 +1461,11 @@ export class AcpTurnRunnerService extends Service implements IAcpTurnRunnerServi
         taskId: handle.taskId,
         status: 'running',
         detached: false,
-        fields: { output: state.outputText },
-        output: { offset: Buffer.byteLength(previous), text: state.outputText.slice(previous.length) },
+        fields: {
+          ...(state.outputText ? { output: state.outputText } : {}),
+          ...(state.diff !== undefined ? { display: buildExternalToolDisplay(state) } : {}),
+        },
+        ...(outputChunk !== undefined ? { output: outputChunk } : {}),
       }),
     );
   }

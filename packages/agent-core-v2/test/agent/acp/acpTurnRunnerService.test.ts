@@ -5,8 +5,6 @@ import {
   type ContentPart,
   type Message,
 } from '@moonshot-ai/core/llm/message';
-import type { LlmPolicy } from '@moonshot-ai/core/llm/policy/policy';
-import type { LlmRecovery } from '@moonshot-ai/core/llm/policy/recovery';
 import type { LlmErrorMessage, LlmOutcome } from '@moonshot-ai/core/llm/response';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -712,49 +710,138 @@ describe('AcpTurnRunnerService session controller bridge', () => {
     expect(transcript).not.toContain(argsJson.slice(0, 320));
   });
 
-  it('refuses a previously submitted prompt after a runner restart and never replays under LlmRecovery', async () => {
-    const { service, baseRequester, sessions } = createHarness();
-    const policy: LlmPolicy = {
-      retry: { maxAttemptsPerStep: 1 },
-      recoveries: [
-        {
-          propose: (ctx) => {
-            if (!ctx.error.message.includes('provider rejected media payload') || ctx.appliedRecoveries.length > 0) {
-              return undefined;
-            }
-            return {
-              strategy: 'media-degrade',
-              action: 'degraded',
-              rewrite: (req) => ({
-                ...req,
-                content: {
-                  ...req.content,
-                  messages: [...req.content.messages, createUserMessage('MEDIA_REWRITTEN_PROMPT without rejected media')],
-                },
-              }),
-            };
-          },
-        } satisfies LlmRecovery,
-      ],
-    };
+  it('merges idempotent tool snapshot events, publishes live ToolUpdated snapshots, and settles on terminal status', async () => {
+    const { service, baseRequester, dispatched } = createHarness({
+      onSend: async (_turn, _signal, session) => {
+        session.onEvent({
+          type: 'tool',
+          id: 'snap_1',
+          name: 'Edit',
+          title: 'Patch config',
+          kind: 'edit',
+          input: { path: 'src/app.ts' },
+          locations: [{ path: 'src/app.ts', line: 12 }],
+          status: 'in_progress',
+        });
+        session.onEvent({
+          type: 'tool',
+          id: 'snap_1',
+          outputText: 'patching line 12',
+          diff: { path: 'src/app.ts', oldText: 'const a = 1;', newText: 'const a = 2;' },
+          status: 'in_progress',
+        });
+        session.onEvent({
+          type: 'tool',
+          id: 'snap_1',
+          outputText: 'patched successfully',
+          status: 'completed',
+        });
+        session.onEvent({
+          type: 'tool',
+          id: 'snap_err',
+          name: 'Bash',
+          title: 'Run check',
+          kind: 'execute',
+          input: { command: 'pnpm check' },
+          outputText: 'type error on line 4',
+          isError: true,
+        });
+        return { persistence: 'persisted_snap_1', text: 'Done snapshots.', stopReason: 'end_turn' };
+      },
+    });
 
     const signal = new AbortController().signal;
-    const request = baseRequester.with({
-      content: { messages: [createUserMessage('NORMAL_POLICY_RETRY_MARKER')] },
-      policy,
+    let messages: Message[] = [createUserMessage('apply snapshot tools')];
+    const step1 = await baseRequester
+      .with({ content: { messages }, attributes: { kind: 'loop', turnId: 1 } })
+      .generate({}, { signal });
+    const call1 = doneMessage(step1).toolCalls[0]!;
+    expect(call1.name).toBe('Edit');
+    const handle1 = service.executeToolCall(call1, stub({ call: call1, turnId: 1, origin: 'loop', signal }));
+    await handle1.wait();
+    const snap1 = handle1.snapshot();
+    expect(snap1.status).toBe('success');
+    expect(JSON.stringify(snap1.result)).toContain('patched successfully');
+    service.release(handle1.taskId);
+
+    messages = [...messages, doneMessage(step1), createToolMessage(call1.id, 'patched successfully')];
+    const step2 = await baseRequester
+      .with({ content: { messages }, attributes: { kind: 'loop', turnId: 1 } })
+      .generate({}, { signal });
+    const call2 = doneMessage(step2).toolCalls[0]!;
+    expect(call2.name).toBe('Bash');
+    const handle2 = service.executeToolCall(call2, stub({ call: call2, turnId: 1, origin: 'loop', signal }));
+    await handle2.wait();
+    const snap2 = handle2.snapshot();
+    expect(snap2.status).toBe('failed');
+    expect(JSON.stringify(snap2.result)).toContain('type error on line 4');
+    service.release(handle2.taskId);
+
+    messages = [...messages, doneMessage(step2), createToolMessage(call2.id, 'type error on line 4')];
+    const step3 = await baseRequester
+      .with({ content: { messages }, attributes: { kind: 'loop', turnId: 1 } })
+      .generate({}, { signal });
+    expect(textOf(doneMessage(step3).content)).toBe('Done snapshots.');
+    expect(dispatched.length).toBeGreaterThan(0);
+  });
+
+  it('persists opaque persistence token across restarts and allows retrying after a failed turn', async () => {
+    let failFirst = true;
+    const { service, baseRequester, sessions } = createHarness({
+      onSend: async (turn) => {
+        if (failFirst) {
+          failFirst = false;
+          throw new Error('transient network failure');
+        }
+        return {
+          persistence: turn.resetSession ? 'opaque_persist_v1' : `${turn.persistence}_cont`,
+          text: turn.resetSession ? 'bootstrapped' : 'resumed cleanly',
+          stopReason: 'end_turn',
+        };
+      },
     });
-    expect(failedError(await request.generate({}, { signal })).message).toContain('provider rejected media payload');
-    await service.closeAll();
-    expect(failedError(await request.generate({}, { signal })).message).toContain('already submitted');
-    const messages = [
-      createUserMessage('NORMAL_POLICY_RETRY_MARKER'),
-      createUserMessage('cancelled', { origin: { kind: 'injection' } }),
-    ];
-    expect(failedError(await baseRequester.with({ content: { messages } }).generate({}, { signal })).message).toContain(
-      'already submitted',
+    const signal = new AbortController().signal;
+    const m1: Message[] = [createUserMessage('hello world')];
+    expect(failedError(await baseRequester.with({ content: { messages: m1 } }).generate({}, { signal })).message).toContain(
+      'transient network failure',
     );
-    expect(sessions).toHaveLength(1);
-    expect(sessions[0]!.turns).toHaveLength(1);
+    await service.closeAll();
+
+    const retryOut = await baseRequester.with({ content: { messages: m1 } }).generate({}, { signal });
+    const reply1 = doneMessage(retryOut);
+    expect(textOf(reply1.content)).toBe('bootstrapped');
+
+    await service.closeAll();
+    const m2: Message[] = [...m1, reply1, createUserMessage('follow up')];
+    const contOut = await baseRequester.with({ content: { messages: m2 } }).generate({}, { signal });
+    expect(textOf(doneMessage(contOut).content)).toBe('resumed cleanly');
+    expect(sessions.at(-1)!.openInput.persistence).toBe('opaque_persist_v1');
+    expect(sessions.at(-1)!.openInput.externalSessionId).toBe('opaque_persist_v1');
+    expect(sessions.at(-1)!.turns[0]).toMatchObject({
+      resetSession: false,
+      priorContext: '',
+      persistence: 'opaque_persist_v1',
+      prompt: [{ type: 'text', text: 'follow up' }],
+    });
+  });
+
+  it('deterministically trims over-budget priorContext keeping first user message and recent turns without extra LLM calls', () => {
+    const messages: Message[] = [
+      createUserMessage('PINNED_INITIAL_GOAL build dual-track external agent architecture'),
+      createAssistantMessage([{ type: 'text', text: `EARLY_REPLY_1 ${'alpha '.repeat(400)}` }], []),
+      createUserMessage('MIDDLE_TURN_2 explore old transport'),
+      createAssistantMessage([{ type: 'text', text: `MIDDLE_REPLY_2 ${'beta '.repeat(400)}` }], []),
+      createUserMessage('RECENT_TURN_3 finalize registerAcp contract'),
+      createAssistantMessage([{ type: 'text', text: 'RECENT_REPLY_3 contract finalized cleanly' }], []),
+    ];
+    const trimmed = formatMessagesAsPriorContext(messages, true, 320);
+    expect(trimmed).toContain('<prior_conversation_context>');
+    expect(trimmed).toContain('PINNED_INITIAL_GOAL build dual-track external agent architecture');
+    expect(trimmed).toContain('[...earlier conversation turns omitted to fit context budget...]');
+    expect(trimmed).toContain('RECENT_TURN_3 finalize registerAcp contract');
+    expect(trimmed).toContain('RECENT_REPLY_3 contract finalized cleanly');
+    expect(trimmed).not.toContain('MIDDLE_TURN_2 explore old transport');
+    expect(trimmed.endsWith('</prior_conversation_context>')).toBe(true);
   });
 
   it.each(['compaction', 'undo'] as const)(

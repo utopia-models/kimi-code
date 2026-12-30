@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { estimateTextTokens, truncateTextToTokens } from '@moonshot-ai/core/llm/context-usage';
 import type { Message } from '@moonshot-ai/core/llm/message';
 import { emptyUsage, type TokenUsage } from '@moonshot-ai/core/llm/usage';
 
@@ -57,6 +58,14 @@ export interface ExternalHarnessRunQueue {
   promptOutcomePromise: Promise<void>;
 }
 
+export interface ExternalPersistenceRecord {
+  readonly persistence?: string;
+  readonly syncedCount: number;
+  readonly lastHash?: string;
+  readonly cwd?: string;
+  readonly forceReset?: boolean;
+}
+
 export interface ExternalSessionSyncState {
   readonly syncedFingerprints: readonly string[];
   readonly forceReset?: boolean;
@@ -66,13 +75,6 @@ export interface ExternalSessionSyncPlan {
   readonly resetSession: boolean;
   readonly priorContextText: string;
   readonly promptMessages: readonly Message[];
-}
-
-export interface ExternalSyncBoundary {
-  readonly count: number;
-  readonly digest?: string;
-  readonly inputLimit?: number;
-  readonly forceReset?: boolean;
 }
 
 const KIND_TO_TOOL_NAME: Readonly<Record<string, string>> = {
@@ -85,6 +87,11 @@ const KIND_TO_TOOL_NAME: Readonly<Record<string, string>> = {
   fetch: 'FetchURL',
 };
 
+const PRIOR_CONTEXT_HEADER =
+  '<prior_conversation_context>\nThe following conversation turns occurred earlier in this session (or were summarized via context compaction). Use them only as background. Do not repeat earlier tasks or tool calls. Respond only to the latest message:\n\n';
+const PRIOR_CONTEXT_FOOTER = '\n</prior_conversation_context>';
+const OMITTED_TURNS_MARKER = '[...earlier conversation turns omitted to fit context budget...]';
+
 export function wakeAllWaiters(waiters: Array<() => void>): void {
   for (const wake of waiters.splice(0, waiters.length)) wake();
 }
@@ -96,7 +103,8 @@ export function waitForSignalOrWake(
   rejectOnAbort = false,
 ): Promise<void> {
   if (isDone()) return Promise.resolve();
-  const toAbortErr = (): Error => (signal?.reason instanceof Error ? signal.reason : abortError('Aborted'));
+  const toAbortErr = (): Error =>
+    signal?.reason instanceof Error ? signal.reason : abortError('Aborted');
   if (signal?.aborted) return rejectOnAbort ? Promise.reject(toAbortErr()) : Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     const cleanup = (): void => {
@@ -104,8 +112,17 @@ export function waitForSignalOrWake(
       const idx = waiters.indexOf(onWake);
       if (idx >= 0) waiters.splice(idx, 1);
     };
-    const onWake = (): void => { if (isDone()) { cleanup(); resolve(); } };
-    const onAbort = (): void => { cleanup(); if (rejectOnAbort) reject(toAbortErr()); else resolve(); };
+    const onWake = (): void => {
+      if (isDone()) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onAbort = (): void => {
+      cleanup();
+      if (rejectOnAbort) reject(toAbortErr());
+      else resolve();
+    };
     waiters.push(onWake);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
@@ -140,14 +157,24 @@ export function buildExternalToolDisplay(state: {
   readonly diff?: { readonly path: string; readonly oldText?: string; readonly newText: string };
 }): ToolInputDisplay {
   if (state.diff !== undefined) {
-    return { kind: 'diff', path: state.diff.path, before: state.diff.oldText ?? '', after: state.diff.newText };
+    return {
+      kind: 'diff',
+      path: state.diff.path,
+      before: state.diff.oldText ?? '',
+      after: state.diff.newText,
+    };
   }
   const cmd = extractStringField(state.rawInput, ['command', 'cmd', 'script', 'CommandLine', 'commandLine']);
   if (state.kind === 'execute' || cmd !== undefined) {
     const cwd = extractStringField(state.rawInput, ['cwd', 'workdir']);
-    return { kind: 'command', command: cmd ?? (state.title.trim() || 'command'), ...(cwd !== undefined ? { cwd } : {}) };
+    return {
+      kind: 'command',
+      command: cmd ?? (state.title.trim() || 'command'),
+      ...(cwd !== undefined ? { cwd } : {}),
+    };
   }
-  const filePath = state.locations[0]?.path ?? extractStringField(state.rawInput, ['path', 'file_path', 'filePath']);
+  const filePath =
+    state.locations[0]?.path ?? extractStringField(state.rawInput, ['path', 'file_path', 'filePath']);
   if (filePath !== undefined && (state.kind === 'read' || state.kind === 'edit' || state.kind === 'delete')) {
     return { kind: 'file_io', operation: state.kind === 'read' ? 'read' : 'write', path: filePath };
   }
@@ -221,7 +248,9 @@ export function applyStreamEventToRunQueue(
         ? Math.trunc(event.nextAttempt)
         : attempt + 1;
     const maxAttempts =
-      Number.isFinite(event.maxAttempts) && event.maxAttempts > 0 ? Math.trunc(event.maxAttempts) : Math.max(attempt, nextAttempt);
+      Number.isFinite(event.maxAttempts) && event.maxAttempts > 0
+        ? Math.trunc(event.maxAttempts)
+        : Math.max(attempt, nextAttempt);
     const delayMs = Number.isFinite(event.delayMs) && event.delayMs >= 0 ? event.delayMs : 0;
     const rawErr: Record<string, unknown> = isPlainRecord(event.error) ? event.error : {};
     pushExternalRunItem(run, {
@@ -231,8 +260,11 @@ export function applyStreamEventToRunQueue(
       maxAttempts,
       delayMs,
       error: {
-        ...(typeof rawErr['name'] === 'string' && rawErr['name'].trim() ? { name: rawErr['name'].trim() } : {}),
-        message: typeof rawErr['message'] === 'string' && rawErr['message'] ? rawErr['message'] : 'Retrying request',
+        ...(typeof rawErr['name'] === 'string' && rawErr['name'].trim()
+          ? { name: rawErr['name'].trim() }
+          : {}),
+        message:
+          typeof rawErr['message'] === 'string' && rawErr['message'] ? rawErr['message'] : 'Retrying request',
         ...(typeof rawErr['statusCode'] === 'number' && Number.isFinite(rawErr['statusCode'])
           ? { statusCode: Math.trunc(rawErr['statusCode']) }
           : {}),
@@ -249,64 +281,112 @@ export function applyStreamEventToRunQueue(
     };
     return;
   }
+
   const rawId =
     (typeof event.id === 'string' && event.id.trim()) ||
-    (typeof event.toolCallId === 'string' && event.toolCallId.trim()) ||
+    ('toolCallId' in event && typeof event.toolCallId === 'string' && event.toolCallId.trim()) ||
     '';
   if (!rawId) return;
   let state = run.toolByRawId.get(rawId);
   if (state?.settled) return;
   const isNew = state === undefined;
-  if (state === undefined) {
-    const rawKind = event.type === 'tool_start' && event.kind ? event.kind : 'other';
-    const rawTitle = (event.type === 'tool_start' || event.type === 'tool_update') && event.title ? event.title : '';
-    const explicitName = event.type === 'tool_start' ? (event.name ?? event.toolName) : undefined;
-    state = {
-      loopToolCallId: `acp_${run.turnId}_${rawId}`,
-      rawToolCallId: rawId,
-      turnId: run.turnId,
-      toolName: sanitizeExternalToolName(explicitName, rawTitle, rawKind),
-      title: rawTitle,
-      kind: rawKind,
-      rawInput: event.type === 'tool_start' ? event.input : undefined,
-      locations: event.type === 'tool_start' && event.locations ? event.locations : [],
-      outputText: '',
-      status: 'in_progress',
-      settled: false,
-      waiters: [],
-    };
-    run.toolByRawId.set(rawId, state);
-    registerToolState(state);
-  } else {
-    if ((event.type === 'tool_start' || event.type === 'tool_update') && event.title) state.title = event.title;
-    if (event.type === 'tool_start') {
+  let outputChanged = false;
+  let displayChanged = false;
+
+  if (event.type === 'tool') {
+    if (state === undefined) {
+      const rawKind = event.kind || 'other';
+      const rawTitle = event.title || '';
+      state = {
+        loopToolCallId: `acp_${run.turnId}_${rawId}`,
+        rawToolCallId: rawId,
+        turnId: run.turnId,
+        toolName: sanitizeExternalToolName(event.name, rawTitle, rawKind),
+        title: rawTitle,
+        kind: rawKind,
+        rawInput: event.input,
+        locations: event.locations ?? [],
+        ...(event.diff !== undefined ? { diff: event.diff } : {}),
+        outputText: typeof event.outputText === 'string' ? event.outputText : '',
+        status: 'in_progress',
+        settled: false,
+        waiters: [],
+      };
+      run.toolByRawId.set(rawId, state);
+      registerToolState(state);
+    } else {
       if (event.kind) state.kind = event.kind;
+      if (event.title) state.title = event.title;
+      if (event.name) state.toolName = sanitizeExternalToolName(event.name, state.title, state.kind);
       if (event.input !== undefined) state.rawInput = event.input;
       if (event.locations && event.locations.length > 0) state.locations = event.locations;
-      const nextExplicit = event.name ?? event.toolName;
-      if (nextExplicit) state.toolName = sanitizeExternalToolName(nextExplicit, state.title, state.kind);
+      if (event.diff !== undefined) {
+        state.diff = event.diff;
+        displayChanged = true;
+      }
+      if (typeof event.outputText === 'string' && event.outputText !== state.outputText) {
+        state.outputText = event.outputText;
+        outputChanged = true;
+      }
     }
-  }
-  if (event.type === 'tool_update' && event.diff !== undefined) state.diff = event.diff;
-
-  let outputChanged = false;
-  if (
-    (event.type === 'tool_update' || event.type === 'tool_end') &&
-    typeof event.outputText === 'string' &&
-    event.outputText.length > 0 &&
-    event.outputText !== state.outputText
-  ) {
-    state.outputText = event.outputText;
-    outputChanged = true;
-  }
-  if (event.type === 'tool_update' && event.status !== undefined) state.status = event.status;
-  if (event.type === 'tool_end') {
-    state.status = event.isError === true || event.status === 'failed' ? 'failed' : 'completed';
+    if (event.isError === true || event.status === 'failed') {
+      state.status = 'failed';
+    } else if (event.status !== undefined) {
+      state.status = event.status;
+    }
+  } else {
+    if (state === undefined) {
+      const rawKind = event.type === 'tool_start' && event.kind ? event.kind : 'other';
+      const rawTitle = (event.type === 'tool_start' || event.type === 'tool_update') && event.title ? event.title : '';
+      const explicitName = event.type === 'tool_start' ? (event.name ?? event.toolName) : undefined;
+      state = {
+        loopToolCallId: `acp_${run.turnId}_${rawId}`,
+        rawToolCallId: rawId,
+        turnId: run.turnId,
+        toolName: sanitizeExternalToolName(explicitName, rawTitle, rawKind),
+        title: rawTitle,
+        kind: rawKind,
+        rawInput: event.type === 'tool_start' ? event.input : undefined,
+        locations: event.type === 'tool_start' && event.locations ? event.locations : [],
+        outputText: '',
+        status: 'in_progress',
+        settled: false,
+        waiters: [],
+      };
+      run.toolByRawId.set(rawId, state);
+      registerToolState(state);
+    } else {
+      if ((event.type === 'tool_start' || event.type === 'tool_update') && event.title) state.title = event.title;
+      if (event.type === 'tool_start') {
+        if (event.kind) state.kind = event.kind;
+        if (event.input !== undefined) state.rawInput = event.input;
+        if (event.locations && event.locations.length > 0) state.locations = event.locations;
+        const nextExplicit = event.name ?? event.toolName;
+        if (nextExplicit) state.toolName = sanitizeExternalToolName(nextExplicit, state.title, state.kind);
+      }
+    }
+    if (event.type === 'tool_update' && event.diff !== undefined) {
+      state.diff = event.diff;
+      displayChanged = true;
+    }
+    if (
+      (event.type === 'tool_update' || event.type === 'tool_end') &&
+      typeof event.outputText === 'string' &&
+      event.outputText.length > 0 &&
+      event.outputText !== state.outputText
+    ) {
+      state.outputText = event.outputText;
+      outputChanged = true;
+    }
+    if (event.type === 'tool_update' && event.status !== undefined) state.status = event.status;
+    if (event.type === 'tool_end') {
+      state.status = event.isError === true || event.status === 'failed' ? 'failed' : 'completed';
+    }
   }
 
   if (isNew) {
     pushExternalRunItem(run, { kind: 'tool_call', state });
-  } else if (outputChanged && !state.settled) {
+  } else if ((outputChanged || displayChanged) && state.status !== 'completed' && state.status !== 'failed') {
     onRunningToolOutputChanged(state);
   }
 
@@ -317,7 +397,8 @@ export function applyStreamEventToRunQueue(
 }
 
 const SYSTEM_REMINDER_ONLY_RE = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
-const PLUGIN_AGENT_NOTIFICATION_RE = /^\s*<notification\b[^>]*\bsource_kind="plugin_agent"[^>]*>[\s\S]*<\/notification>\s*$/;
+const PLUGIN_AGENT_NOTIFICATION_RE =
+  /^\s*<notification\b[^>]*\bsource_kind="plugin_agent"[^>]*>[\s\S]*<\/notification>\s*$/;
 
 export function isPluginAgentNotificationMessage(msg: Message): boolean {
   if (msg.role !== 'user') return false;
@@ -375,21 +456,6 @@ export function fingerprintMessage(msg: Message): string {
   return hash.digest('hex').slice(0, 16);
 }
 
-export function syncBoundary(messages: readonly Message[]): ExternalSyncBoundary {
-  const syncable = filterSyncableMessages(messages);
-  const hash = createHash('sha256');
-  for (const message of syncable) hash.update(fingerprintMessage(message));
-  return { count: syncable.length, digest: hash.digest('hex') };
-}
-
-export function prefixIntact(messages: readonly Message[], state: ExternalSyncBoundary): boolean {
-  const syncable = filterSyncableMessages(messages);
-  return (
-    state.count === 0 ||
-    (syncable.length >= state.count && syncBoundary(syncable.slice(0, state.count)).digest === state.digest)
-  );
-}
-
 function summarizeMessageForPriorContext(msg: Message, native: boolean): string {
   if (isInjectedUserMessage(msg)) return '';
   const lines = msg.content.flatMap((part) =>
@@ -407,42 +473,189 @@ function summarizeMessageForPriorContext(msg: Message, native: boolean): string 
   return text ? `[${role}]\n${text}` : '';
 }
 
-export function formatMessagesAsPriorContext(messages: readonly Message[], native = false): string {
-  const lines = messages.map((m) => summarizeMessageForPriorContext(m, native)).filter((s) => s.length > 0);
-  if (lines.length === 0) return '';
-  return `<prior_conversation_context>\nThe following conversation turns occurred earlier in this session (or were summarized via context compaction). Use them only as background. Do not repeat earlier tasks or tool calls. Respond only to the latest message:\n\n${lines.join('\n\n')}\n</prior_conversation_context>`;
+interface FormattedHistoryEntry {
+  readonly msg: Message;
+  readonly text: string;
+  readonly isRealUser: boolean;
+}
+
+function wrapPriorContextBody(body: string, maxBudgetTokens?: number): string {
+  if (!body) return '';
+  const full = `${PRIOR_CONTEXT_HEADER}${body}${PRIOR_CONTEXT_FOOTER}`;
+  if (maxBudgetTokens === undefined || estimateTextTokens(full) <= maxBudgetTokens) return full;
+  const wrapperOverhead = estimateTextTokens(`${PRIOR_CONTEXT_HEADER}${PRIOR_CONTEXT_FOOTER}`) + 8;
+  const clampedBody = truncateTextToTokens(body, Math.max(64, maxBudgetTokens - wrapperOverhead), true);
+  return `${PRIOR_CONTEXT_HEADER}${clampedBody}${PRIOR_CONTEXT_FOOTER}`;
+}
+
+export function formatMessagesAsPriorContext(
+  messages: readonly Message[],
+  native = false,
+  maxBudgetTokens?: number,
+): string {
+  const entries: FormattedHistoryEntry[] = [];
+  for (const msg of messages) {
+    const text = summarizeMessageForPriorContext(msg, native);
+    if (!text) continue;
+    entries.push({
+      msg,
+      text,
+      isRealUser: msg.role === 'user' && msg.attributes?.origin?.kind !== 'compaction_summary',
+    });
+  }
+  if (entries.length === 0) return '';
+
+  const rawBody = entries.map((e) => e.text).join('\n\n');
+  const full = `${PRIOR_CONTEXT_HEADER}${rawBody}${PRIOR_CONTEXT_FOOTER}`;
+  if (maxBudgetTokens === undefined || estimateTextTokens(full) <= maxBudgetTokens) {
+    return full;
+  }
+
+  const wrapperTokens =
+    estimateTextTokens(`${PRIOR_CONTEXT_HEADER}${PRIOR_CONTEXT_FOOTER}`) +
+    estimateTextTokens(OMITTED_TURNS_MARKER) +
+    16;
+  const innerBudget = Math.max(128, maxBudgetTokens - wrapperTokens);
+
+  const turns: FormattedHistoryEntry[][] = [];
+  for (const entry of entries) {
+    if (entry.isRealUser || turns.length === 0) {
+      turns.push([entry]);
+    } else {
+      turns.at(-1)!.push(entry);
+    }
+  }
+
+  if (turns.length === 1) {
+    const singleTurnText = turns[0]!.map((e) => e.text).join('\n\n');
+    return wrapPriorContextBody(truncateTextToTokens(singleTurnText, innerBudget), maxBudgetTokens);
+  }
+
+  let firstTurnIdx = turns.findIndex((t) => t[0]!.isRealUser);
+  if (firstTurnIdx < 0) firstTurnIdx = 0;
+  const firstTurn = turns[firstTurnIdx]!;
+  const firstUserCap = Math.max(64, Math.floor(innerBudget * 0.35));
+  const pinnedFirstUser =
+    estimateTextTokens(firstTurn[0]!.text) > firstUserCap
+      ? truncateTextToTokens(firstTurn[0]!.text, firstUserCap)
+      : firstTurn[0]!.text;
+
+  let remaining = Math.max(64, innerBudget - estimateTextTokens(pinnedFirstUser) - 4);
+  const selectedTailTurns: string[] = [];
+  let omitted = firstTurnIdx > 0;
+
+  for (let i = turns.length - 1; i > firstTurnIdx; i -= 1) {
+    const groupText = turns[i]!.map((e) => e.text).join('\n\n');
+    const groupTokens = estimateTextTokens(groupText) + 4;
+    if (groupTokens <= remaining) {
+      selectedTailTurns.unshift(groupText);
+      remaining -= groupTokens;
+    } else {
+      if (selectedTailTurns.length === 0) {
+        const latestItems = turns[i]!;
+        const latestHead = latestItems[0]!;
+        const headCap = Math.max(32, Math.floor(remaining * 0.4));
+        const clampedHead =
+          estimateTextTokens(latestHead.text) > headCap
+            ? truncateTextToTokens(latestHead.text, headCap)
+            : latestHead.text;
+        const restText = latestItems
+          .slice(1)
+          .map((e) => e.text)
+          .join('\n\n');
+        const restBudget = Math.max(32, remaining - estimateTextTokens(clampedHead) - 4);
+        const clampedRest = restText ? truncateTextToTokens(restText, restBudget, true) : '';
+        selectedTailTurns.unshift(clampedRest ? `${clampedHead}\n\n${clampedRest}` : clampedHead);
+      }
+      omitted = true;
+      break;
+    }
+  }
+
+  const firstTurnRest = firstTurn
+    .slice(1)
+    .map((e) => e.text)
+    .join('\n\n');
+  let includeFirstRest = false;
+  if (!omitted && firstTurnRest) {
+    if (estimateTextTokens(firstTurnRest) + 4 <= remaining) {
+      includeFirstRest = true;
+    } else {
+      omitted = true;
+    }
+  }
+
+  const sections = [
+    pinnedFirstUser,
+    ...(includeFirstRest ? [firstTurnRest] : []),
+    ...(omitted ? [OMITTED_TURNS_MARKER] : []),
+    ...selectedTailTurns,
+  ];
+  return wrapPriorContextBody(sections.join('\n\n'), maxBudgetTokens);
 }
 
 export function computeExternalSessionSyncPlan(
   rawMessages: readonly Message[],
-  prev: ExternalSessionSyncState | ExternalSyncBoundary,
+  prev: ExternalPersistenceRecord | ExternalSessionSyncState,
   native = true,
   pendingPromptIds?: ReadonlySet<string>,
+  options?: { readonly currentCwd?: string; readonly maxBudgetTokens?: number },
 ): ExternalSessionSyncPlan {
   const messages = filterSyncableMessages(rawMessages);
-  const count = 'syncedFingerprints' in prev ? prev.syncedFingerprints.length : prev.count;
-  const resetSession =
-    prev.forceReset === true ||
-    ('syncedFingerprints' in prev
-      ? messages.length < count || prev.syncedFingerprints.some((hash, i) => fingerprintMessage(messages[i]!) !== hash)
-      : !prefixIntact(messages, prev));
-  const from = resetSession ? 0 : count;
   let last = messages.length - 1;
-  while (last >= from && isInjectedUserMessage(messages[last]!)) last -= 1;
+  while (last >= 0 && isInjectedUserMessage(messages[last]!)) last -= 1;
   const current = messages[last];
-  if (last < from || current?.role !== 'user' || current.attributes?.origin?.kind === 'compaction_summary') {
-    throw new Error('Cannot safely resume the external session without a new user prompt.');
+  if (last < 0 || current?.role !== 'user' || current.attributes?.origin?.kind === 'compaction_summary') {
+    throw new Error('Cannot safely start the external session without a user prompt.');
   }
   let start = last;
-  while (start > from) {
+  while (start > 0) {
     const previous = messages[start - 1]!;
-    if (previous.role !== 'user') break;
+    if (previous.role !== 'user' || previous.attributes?.origin?.kind === 'compaction_summary') break;
     if (!isInjectedUserMessage(previous) && !pendingPromptIds?.has(previous.attributes?.promptId ?? '')) break;
     start -= 1;
   }
+
+  let canResume = false;
+  if ('syncedFingerprints' in prev) {
+    const count = prev.syncedFingerprints.length;
+    canResume =
+      prev.forceReset !== true &&
+      count > 0 &&
+      start >= count &&
+      !prev.syncedFingerprints.some((hash, i) => fingerprintMessage(messages[i]!) !== hash) &&
+      messages.slice(count, start).every(isInjectedUserMessage);
+  } else {
+    const hasPersistence = typeof prev.persistence === 'string' && prev.persistence.trim().length > 0;
+    const cwdMatches =
+      options?.currentCwd === undefined || prev.cwd === undefined || prev.cwd === options.currentCwd;
+    canResume =
+      prev.forceReset !== true &&
+      hasPersistence &&
+      cwdMatches &&
+      prev.syncedCount > 0 &&
+      start >= prev.syncedCount &&
+      typeof prev.lastHash === 'string' &&
+      prev.lastHash.length > 0 &&
+      fingerprintMessage(messages[prev.syncedCount - 1]!) === prev.lastHash &&
+      messages.slice(prev.syncedCount, start).every(isInjectedUserMessage);
+  }
+
+  if (canResume) {
+    return {
+      resetSession: false,
+      priorContextText: '',
+      promptMessages: messages.slice(start).filter((m) => !isInjectedUserMessage(m)),
+    };
+  }
+
   return {
-    resetSession,
-    priorContextText: formatMessagesAsPriorContext(messages.slice(from, start), native),
+    resetSession: true,
+    priorContextText: formatMessagesAsPriorContext(
+      messages.slice(0, start),
+      native,
+      options?.maxBudgetTokens,
+    ),
     promptMessages: messages.slice(start).filter((m) => !isInjectedUserMessage(m)),
   };
 }
